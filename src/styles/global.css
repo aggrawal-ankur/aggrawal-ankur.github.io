@@ -871,6 +871,7 @@ ol li::marker {
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum", "zero";
   letter-spacing: 0 !important;
+  word-spacing: normal !important;
   font-variant-ligatures: none !important;
   tab-size: 8;
   -moz-tab-size: 8;
