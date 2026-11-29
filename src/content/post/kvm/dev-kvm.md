@@ -137,7 +137,7 @@ A component that simply wants to interact with a file has no business finding ou
 
 But isn't that what we do already? Exactly.
 
-The Linux kernel has a component that hides all the details of communication from the consumer and provides a unified accessibility layer. It is called ***The Virtual FileSystem (VFS)***.
+The Linux kernel has a component that hides all the details of communication from the caller and provides a unified accessibility layer. It is called ***The Virtual FileSystem (VFS)***.
 
 To understand files, we have to understand this.
 
@@ -247,7 +247,7 @@ In all the cases, the file is the VFS record of the entity.
 
 ---
 
-***Therefore, the virtual filesystem is an accessibility layer connecting entities defined by different resources with consumers via a unified interface. The VFS record representing these entities is what a file is.***
+***Therefore, the virtual filesystem is an accessibility layer connecting entities defined by different resources with callers via a unified interface. The VFS record representing these entities is what a file is.***
 
 That's the crux of "types of files" in Linux.
 
@@ -266,13 +266,9 @@ It's time to explore the constructs in the VFS that implement these ideas.
 
 # VFS Constructs
 
-DISCUSS TYPES OF FS.
-> *The lifecycle of a filesystem is not relevant to us, so it is not discussed here.*
-
+"***Please note that the lifecycle of a filesystem is not relevant to us, so it is not explored.***"
 
 The following structures in the VFS are relevant to us.
-
-Two important notes.
 > *Resource and company will be discussed later.*
 
 | Structures | Files |
@@ -286,14 +282,14 @@ Two important notes.
 
 > *Please note that these structures don't exist in isolation. Their shape is heavily influenced by one another, which naturally creates a circular dependency. A lot of these fields won't make full sense right now, and I recommend you not to force it. They'll make sense once we have the full picture.*
 
-## An Entity's Representation (Inode)
+## An Entity's Representation
 
 ***An inode (index node) is an entity's representation under a filesystem in the VFS. It contains everything the OS needs to know about the entity, except its name.***
 > *Why the name is not included is discussed later.*
 
 Inodes are local to a filesystem, so the same inode number can exist in multiple filesystems.
 
-An inode is a reference-counted object. As long as there is a reference to it, it will exist. The moment it drops to 0, and there is no session currently using it, the VFS inode is released.
+An inode is a reference-counted object. As long as there is a reference to it, it will exist. The moment it drops to 0, and there is no session actively using it, the VFS inode is released.
   - If the inode is for a regular or directory file, the associated entity is deleted as well.
   - If the inode is for a symbolic link, only the inode and the associated path string are released. The file it points to remains unaffected.
   - For device files, only the inode is released. The device representation remains unaffected.
@@ -314,7 +310,7 @@ struct inode {
   u64     i_ino;
 
   union {
-    const unsigned int i_nlink; 
+    const unsigned int i_nlink;
     unsigned int     __i_nlink;
   };
 
@@ -357,27 +353,26 @@ Below is a description of each field.
 | `i_atime_sec`, `i_atime_nsec` | Timestamp of the last file access (seconds and nanoseconds). |
 | `i_mtime_sec`, `i_mtime_nsec` | Timestamp of the last file content modification (seconds and nanoseconds). |
 | `i_ctime_sec`, `i_ctime_nsec` | Timestamp of the last inode status/metadata change (seconds and nanoseconds). |
-| `i_fop` | Pointer to the operations table defined for the entity by its resource. Discussed later in the devices section. |
+| `i_fop` | Discussed later in the devices section. |
 | `i_cdev`<br>in the last union | Pointer to `struct cdev`. Cached in the union once the character device is resolved. Discussed later in the devices section. |
 | `i_link`<br>in the last union | Pointer to the target path string when the inode represents a symbolic link. |
 
 
-When a file is stored on the disk, we need some metadata to locate it on the storage hardware. This (among other storage fs specific) information is stored in another type of inode, called an on-disk inode.
+For files stored on storage hardware, the storage filesystem needs to manage some metadata about their "bytes", like the actual physical blocks that hold them on the disk.
 
-The layout of the VFS inode is generic. It contains fields which aren't relevant to storage filesystems. If it is used as an on-disk inode, it would waste a lot of bytes. Moreover, different storage filesystems do it differently, so the layout of an on-disk inode is dependent on the storage filesystem.
+This kind of information is stored in a storage-filesystem-specific structure, which is also called an inode, specifically, an "***on-disk inode***".
 
-When a file is accessed, its on-disk inode is read from the disk and a VFS inode is created from it.
-> *A `struct file` is an instance of a `struct inode`, generating which requires reading an on-disk inode? Isn't that a chicken-and-egg problem? Yeah. However, it is not relevant to us, so we will not explore it.*
+The layout of the VFS inode is generic. It contains fields which aren't relevant to storage filesystems. If it is used as an on-disk inode, it would waste a lot of bytes. Moreover, different storage filesystems do it differently, so the layout of an on-disk inode is dependent on the storage filesystem. That's why on-disk inodes exist.
 
----
+On-disk inodes are read from the disk and VFS inodes are generated from them on-demand.
 
-"***This exploration has no business with on-disk inodes, so throughout this discussion, the term 'inode' will represent a VFS inode.***"
+> *This exploration has no business with on-disk inodes, so throughout this discussion, we will use the term 'inode' to represent a VFS inode.*
 
-## An Open Session (Instance of an Inode)
+## An Open Session
 
-***A*** `struct file` ***represents an active, open session with an inode in memory.***
+While an inode maintains the permanent record of an entity in the VFS, a caller can not operate on the entity until a session with its inode is created.
 
-While the inode holds the permanent metadata about the resource, a `struct file` instance represents the metadata corresponding to an open session.
+***A*** `struct file` ***object represents an active, open session with an inode in memory. It contains the per-session state needed to interact with the entity.***
 
 **Note: Only 7/19 members are relevant. The complete structure can be accessed at [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12#n1255).**
 
@@ -400,37 +395,19 @@ Below is a description of each field.
 | Field | Description |
 | :---- | :---------- |
 | `f_mode` | Bitmask of internal kernel access modes (e.g. `FMODE_READ`, `FMODE_WRITE`, `FMODE_LSEEK`). |
-| `f_op`   | Pointer to the `struct file_operations` table. Discussed later in the devices section. |
-| `private_data` | Generic pointer used by drivers to attach per-instance state. Discussed in `/dev/kvm` part later. |
+| `f_op`   | The driver defines an operations table for the entity. A pointer to it is cached here, so that the driver can be invoked without any search overhead.<br>**Make sure not to confuse it with `i_fop` in an inode. There are differences which are explored in the devices section.** |
+| `private_data` | Generic pointer used by drivers to attach per-session state. Discussed in the devices section later. |
 | `f_inode` | Pointer to the underlying `struct inode`. |
-| `f_flags` | Status and access flags passed with `open()` from the userspace (e.g. `O_RDWR` and `O_CLOEXEC`). |
-| `f_pos`   | Current byte offset in the file. Relevant to regular files, directories and block devices.<br>Irrelevant to non-seekable files like/dev/kvm, pipes, and sockets. |
-| `f_ref`   | A `struct file` instance can be shared across processes by the means of `fork()`, or file descriptors can be copied using `dup()` or `dup2()`, in which case, they point to the same `struct file` instance.<br>This member counts those references. The `struct file` instance and the underlying state is destroyed only when `f_ref` drops to 0. |
+| `f_flags` | Flags passed while creating a session with an inode. For example, `O_RDWR` and `O_CLOEXEC`. |
+| `f_pos`   | Current byte offset in the file.<br>Relevant to regular files, directories and block devices.<br>Irrelevant to non-seekable files like `/dev/kvm`, pipes, and sockets. |
+| `f_ref`   | A `struct file` instance can be shared across processes via `fork()`, or file descriptors can be copied using `dup()` or `dup2()`, in which case, they point to the same `struct file` instance and this field **counts those references**.<br>The `struct file` instance and the per-session state are released only when `f_ref` drops to 0. |
 
 
 ## Directory Files
 
-The data blocks of a regular file consists of bytes, be it text or binary.
+The data blocks of a regular file consist of bytes, be it text or binary. The data blocks of a directory file contain an array of records mapping human-readable strings to inode numbers.
 
-The data blocks of a directory file contains an array of records mapping human-readable strings to inode numbers. Therefore, "***a directory file is a file that associates human readable names to inodes***".
-
-The `i_mode` of an `inode` for a directory file has the `S_IFDIR` bit set.
-
-Every directory starts with at least two entries:
-  1. `"."`, which maps to the inode corresponding to the directory file itself.
-  2. `".."`, which maps to the inode of its parent directory file.
-
-We can verify this by creating an empty directory and listing its contents.
-```bash
-$ mkdir empty-dir
-$ ls -la empty-dir/
-
-total 8
-drwxrwxr-x 2 username username 4096 Nov  1 11:46 .
-drwxrwxr-x 8 username username 4096 Nov  1 11:46 ..
-```
-
-Reading these entries from disk every single time we navigate a path would be very slow. Therefore, the kernel caches these directory entries in RAM using `struct dentry`.
+Reading these directory files from disk every single time we navigate a path would be very slow. Therefore, the kernel caches each entry present in a directory file in RAM using `struct dentry`.
 
 ## An Entry In A Directory File
 
@@ -443,12 +420,13 @@ struct dentry {
   struct dentry *d_parent;
 
   union {
-    struct qstr __d_name;
+    struct qstr     __d_name;
     const struct qstr d_name;
   };
 
   struct inode *d_inode;
   union  shortname_store d_shortname;
+
   struct hlist_head d_children;
 };
 ```
@@ -457,23 +435,19 @@ Below is a description of each field.
 
 | Field | Description |
 | :---- | :---------- |
-| `d_name`   | The filename component of the entry. |
-| | In `/path/to/a/file`, the `d_name` for the dentry representing `file` would be `"file"`; for `to`, it will be `to`. |
-| `d_inode`  | Pointer to the associated `struct inode`. |
 | `d_parent` | Pointer to the parent directory's dentry. |
 | | For the root directory `/`, it points to itself. |
 | | For `file` in `/path/to/a/file`, it points to the dentry of `a`. |
+| `d_name`   | The filename component of a directory entry. |
+| | In `/path/to/a/file`, the `d_name` for the dentry representing `file` would be `"file"`; for `to`, it will be `"to"`. |
+| `d_inode`  | Pointer to the associated `struct inode`. |
 | `d_shortname` | An inline character buffer union. |
-| | If the filename is short enough (like `"kvm"`), the string is stored directly inside the dentry struct to avoid a separate heap allocation. |
+| | If the filename is short enough (like `"kvm"`), the string is stored directly inside this field to avoid heap allocation overhead. Otherwise, it is allocated on heap. `d_name` points to whichever is used. |
 | `d_children` | Head of the linked list containing all child dentries for a particular directory file. |
 | | Meaningful only if this dentry is for a directory file. For a leaf node, like `"kvm"` in `/dev/kvm`, this list is empty. |
 
 
-### d_children
-
-You may notice that the function of `d_children` is that of a pointer, but it is defined like a structure.
-
-The type of `d_children`, i.e. `struct hlist_head`, is declared in [*root/include/linux/types.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/types.h?h=v7.2.12#n208).
+You may have noticed that the function of `d_children` is that of a pointer, but it is defined like a structure. It is defined in [*root/include/linux/types.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/types.h?h=v7.2.12#n208).
 ```c
 struct hlist_node {
   struct hlist_node *next, **pprev;
@@ -484,59 +458,13 @@ struct hlist_head {
 };
 ```
 
-So, it is a pointer. But why this indirection? It's not relevant, so I skipped it.
-
-### The location of the character buffer
-
-The type of `d_name`, i.e. `struct qstr`, is declared in [*root/include/linux/dcache.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/dcache.h?h=v7.2.12#n49).
-```c
-struct qstr {
-  union { ... };
-  const unsigned char *name;
-};
-```
-> *The union is not relevant, so it is removed.*
-
-The type of `d_shortname`, i.e. `struct shortname_store`, is also declared in [*root/include/linux/dcache.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/dcache.h?h=v7.2.12#n84).
-```c
-/* In 64-bit Kernel */
-#define DNAME_INLINE_WORDS 5
-
-/* 5x8 = 40 bytes */
-#define DNAME_INLINE_LEN (DNAME_INLINE_WORDS*sizeof(unsigned long))
-
-union shortname_store {
-  unsigned char string[DNAME_INLINE_LEN];
-  /* one element omitted */
-};
-```
-
-`struct qstr dname` basically declares a character pointer.
-  - If the filename is short enough, it is written into `d_shortname.string` and the kernel sets `d_name.name` to `d_shortname.string`. This saves us a heap allocation.
-  - Otherwise, `d_name.name` points to a heap-allocated string.
-
-So, in either case, `dentry->d_name.name` points to the filename.
-
-If the kernel want to know whether the string is on the heap or not (like, to free it later), it can use the following function defined in [*root/fs/dcache.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/dcache.c?h=v7.2.12#n356).
-```c
-static inline 
-int dname_external(const struct dentry *dentry)
-{
-  return dentry->d_name.name != dentry->d_shortname.string;
-}
-```
-
----
-
-***Note: How dentries are constructed is a detail that is not relevant to this exploration, so it is skipped.***
+So, it is a pointer. But why this indirection? It's not relevant, so I have skipped that.
 
 ## Why an inode lacks a filename?
 
-A filename can be classified as metadata, so it should go into an inode. But based on what we have seen so far, that is not the case.
+A filename can be classified as metadata, so it should go into an inode. However, that's not the case.
 
-So, why filenames are detached from the rest of the metadata?
-> *I have found two points that I can understand and reason about. That's what we are going to discuss. There can be more as well.*
-> *However, please note that they may or may not be historically accurate. So please forgive me on that side.*
+*I have found two points that I can understand and reason about. However, there can be more as well. Plus, I can't guarantee historical accuracy. So I'd love to know more about them.*
 
 ### 1. Fixed Size Inodes
 
@@ -546,39 +474,15 @@ Similarly, the concept of inode is not exotic either. It dates back to 1969 duri
 
 Systems these days have generous resources, be it memory or processing, which was not used to be the case historically, at least in the 50s, 60, or 70s, when these concepts were being designed. Therefore, the design had to be efficient.
 
-From this perspective, separating the filename from the rest of the metadata in an inode is a great design decision as it keeps the size of an inode fixed.
-
-I don't know about you, but I definitely don't understand how this separation keeps the size of an inode fixed. Checkout the full definition of [`struct inode`](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12#n762) with open eyes, no glossing over.
-
-It doesn't require extra knowledge to understand that all the fields in an inode have deterministic values.
-  - I am not saying "pre-defined" values.
-  - I am saying that whatever domain of values a member is supposed to contain, the container is confirmed to be able to contain them. There is no situation where a member could be asked to contain a value it couldn't contain.
-
-A filename, on the other hand, is not fixed. Files can be renamed as well. The size can not be determined at compile-time.
-
-Therefore, by separating filename from the rest of the metadata, we can get a fixed size inode. The advantages of this is that finding inode `#N` on the storage device takes `O(1)` time. It is pure arithmetic:
+A filename isn't fixed. It could be renamed to shorter or longer lengths. Since memory was a scarce resource back then, keeping the filename separate from the rest of the metadata keeps the size of an inode fixed and makes the lookup on the disk an `O(1)` operation.
 ```c
-byte_off = inode_table_base + (inode_number-1) * sizeof(struct inode);
+byte_off = inode_table_base + (inode_number-1) * sizeof(on_disk_inode);
 ```
 > *Valid inodes start at 1, that's why the formula subtracts 1 to adjust the math.*
 
----
-
-However, I have a counter argument. Before you read it, I want to say, "yes, it is as naive as I am".
-
-Linux anyways doesn't allow filenames larger than 255 bytes. The upper bound is fixed. We can allocate an inline buffer at compile-time. No heap overhead.
-
-If we are concerned about "internal fragmentation" or "memory pressure" (memory wastage, basically), I want to say that the kernel has many generic structs and many instances of them don't utilize them properly.
-  - Take `file_operations` for example. A lot of the fields are only relevant to files with read/write like capabilities. `/dev/kvm`, on the other hand, is mostly `ioctl` based. Doesn't this generalization waste memory?
-  - Yeah, generalization have cost, and we have acknowledged that in the tradeoffs section, but it shouldn't be used as an excuse here.
-
-However, I understand that the authors/maintainers are magnitudes more knowledgeable than me, and if they have agreed on it, then there is a reason for it. I only want to know that reason because I am not able to think what it is.
-
-Anyways, the separation was designed to deal with a real problem. But this separation has created way for a feature as well.
-
 ### 2. Multiple Names (Link Files)
 
-We know that a directory file maps human-readable names to inodes. Is it possible to map more than one name to the same inode? Yes, and that's the concept behind "***link files***".
+A directory file maps human-readable names to inodes. Is it possible to map more than one name to an inode? That's the idea behind "***link files***".
 
 ***A link file is a mechanism to create an alternate reference to an existing file without copying its contents.***
 
@@ -588,7 +492,7 @@ There are two kinds of links: "***hard links***" and "***soft links***". Soft li
 
 ---
 
-Link files are conceptually comparable to shallow copy in programming. For example, updating `y` in the snippet below updates `x` too, as both of them point to the same entity.
+Link files are conceptually comparable to shallow copy in programming. For example, updating `*y` in the snippet below updates `x` too, as both of them point to the same entity.
 ```c
 #include <stdio.h>
 
@@ -605,39 +509,31 @@ int main(void){
 ```
 
 The `i_nlink` field in an inode stores the count of hard links to it.
-  - Creating a hard link is like preserving a reference to an entity. As long as there is at least one hard link, the entity will be accessible.
+  - Creating a hard link adds a reference to an inode. As long as there is at least one hard link, the inode will continue to exist.
   - Deleting a hard link means decrementing `i_nlink`, just like creating one is incrementing it.
-  - When `i_nlink` becomes 0 and there is no active file description pointing to the inode, the inode and the state associated with it will be deleted.
-
-The main question is, "***why we would like to create multiple names for the same inode***"! The simplest use case of it is "***a shallow copy***".
-  - Suppose a file's permanent location is A, but we need to access it from location B as well without copying its content?
-  - All we have to do is to create a hard link to the file's inode at location B. Now, both A and B point to the same inode.
+  - When `i_nlink` becomes 0 and there is no active session pointing to the inode, the inode is released, as discussed earlier.
 
 ---
 
-Soft links, on the other hand, are mapped to a path, instead of an inode. But how this is possible, as a dentry maps a name to an inode?
+Soft links, on the other hand, are mapped to a path, instead of an inode. But how is it possible, as a dentry maps a name to an inode?
 
 A hard link only creates a new dentry, but a soft link creates an inode as well. The name of the soft link maps to this freshly created inode.
   - Its `i_mode` has the `S_IFLNK` bit set.
   - The path to the target file is stored in the `i_link` field (the last union).
 
-If the inode corresponding to the target path is deleted, or the dentry of the target path is deleted, the soft link will be effectively broken. What if the path is reinstated to a different inode? The symlink will continue to work, but it is not intended to. How the kernel deals with this?
-  - The kernel does nothing. That's the design.
-  - A symlink only stores a raw text path. It doesn't care about the inode behind it.
-
-The genius of this design is used heavily in version switching. It's like creating a permalink for a resource whose destination is not fixed by design.
-
 ---
 
-Now, I leave this question to you.
+"***But why would we want to create multiple names for the same inode?***"
+  - Suppose a file's permanent location is A, but we need to access it from location B as well without copying its content.
+  - All we have to do is to create a hard link to the file's inode at location B. Now, both A and B point to the same inode.
 
-Personally, the answers aren't very satisfactory to me. But the question is not something I must resolve to move forward, so I have left it for now.
+The genius of soft links is used in version switching. It's like creating a permalink for a resource whose destination is not fixed by design.
 
-## How open file descriptions are managed?
+## Organizing Open Sessions
 
-In the userspace, a file is generally opened by calling `open()` or similar functions. That happens inside a process. Therefore, the per-instance state is managed on a per-process basis.
+In userspace, a file is generally opened by calling `open()` or similar functions. That happens inside a process. Therefore, the kernel organizes the open sessions on a per-process basis.
 
-**Note: 4/6 and 7/11 members are relevant. The complete structs can be accessed at [*root/include/linux/fdtable.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fdtable.h?h=v7.2.12#n24).**
+**Note: 4/6 and 7/11 members are relevant, respectively. The complete structs can be accessed at [*root/include/linux/fdtable.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fdtable.h?h=v7.2.12#n24).**
 
 ```c
 #define BITS_PER_LONG   64   /* root/include/asm-generic/bitsperlong.h */
@@ -653,11 +549,14 @@ struct fdtable {
 
 struct files_struct {
   atomic_t count;
+
   struct fdtable __rcu *fdt;
   struct fdtable fdtab;
   unsigned int next_fd;
+
   unsigned long close_on_exec_init[1];
   unsigned long open_fds_init[1];
+
   struct file __rcu * fd_array[NR_OPEN_DEFAULT];
 };
 ```
