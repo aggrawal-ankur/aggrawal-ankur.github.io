@@ -110,23 +110,15 @@ A "***storage filesystem***" is the component that tracks which blocks are free 
 
 There are different approaches to this, which gives rise to different storage filesystems. For example, EXT4, XFS, BTRFS, NTFS, etc.
 
----
-
 "***If a storage filesystem organizes the metadata of the data that makes a file (among other things), who puts the data on the storage hardware?***"
 
-There is software whose only job is to communicate with the storage hardware and perform operations on it.
-
-Why doesn't the storage filesystem do this itself?
-  - Operating a particular storage hardware is a standard process. The process can vary for different classes of storage hardware, but it remains standard in a particular class.
-  - That's why, the software that knows how to communicate with a particular storage hardware exist as a standalone component and a storage filesystem simply drives it.
+Each class of storage hardware has a standardized way of operating on it. It is implemented as a standalone component and the storage filesystem simply drives it.
 
 ---
 
-Take a look at this [Wikipedia](https://en.wikipedia.org/wiki/Template:File_systems) page. We have so many storage filesystems.
+Take a look at this [*Wikipedia*](https://en.wikipedia.org/wiki/Template:File_systems) page. We have so many storage filesystems.
 
-Just like the software that knows how to communicate with a storage hardware needs someone that drives it, i.e. a storage filesystem, that storage filesystem also needs someone that invokes it.
-
-A userspace application is the one that invokes it. For example, suppose we want to read a file. We have to open it, modify it, write it back, and close the connection.
+Just like the software that knows how to communicate with a storage hardware needs someone that drives it, i.e. a storage filesystem, that storage filesystem also needs someone to invoke it.
 
 A laptop normally comes with a HDD or SSD and provides slots on the motherboard to insert more storage hardware. We can also connect them externally using USB, or Thunderbolt.
 
@@ -135,24 +127,31 @@ This storage hardware is formatted with one or more storage filesystems.
   - For example, Windows often reserves 110 GB or so for the OS. The rest can be organized into one or more partitions.
   - Each of these partitions is formatted with a storage filesystem, which decides how the blocks in that partition are organized.
 
-We have a variety of storage hardware and a variety of storage filesystems. How is a userspace application supposed to identify which of these are used by a particular file?
+This software that implements these storage filesystem and storage hardware communication is called a "***driver***".
 
-A userspace application is supposed to invoke a simple `read` function and it is the OS kernel's headache to resolve it. And that's precisely what we do.
+---
 
-The userspace has got a unified interface that conceals all the underlying details. This interface is called ***The Virtual FileSystem (VFS)***.
+So, we have a variety of storage hardware and a variety of storage filesystems.
 
-The VFS abstracts different storage filesystems into one unified interface, shifting all the complexity to the kernel and providing the userspace with generic handlers.
+If a component, let's say, a userspace application, wants to read/write a file, it has to determine a few things. Only then it would be able to read/write that file.
+  1. The storage device the file is on.
+  2. The partition on that device containing the file.
+  3. The storage filesystem the partition is formatted with.
+  4. The metadata of that file in that storage filesystem to locate it on the disk.
 
-To understand files, we have to understand The Virtual FileSystem.
+A component that simply wants to interact with a file has no business finding out how the OS kernel has implemented that file. It simply wants a `read` function that reads a file for it. It is the OS kernel's headache to resolve the underlying details. Isn't that what we do already? Yes.
+
+The Linux kernel provides an interface that unifies all the storage filesystems into one interface, offloading the complexity from the userspace to the kernel, providing the userspace with generic handlers.
+
+It is called ***The Virtual FileSystem (VFS)***. To understand files, we have to understand this.
 
 # Virtual FileSystem (VFS)
 
-The kernel defines a generic filesystem abstraction, called the ***Virtual Filesystem***. The name suggests that it unifies different filesystems into a single interface.
-
 As with every abstraction, the VFS provides certain constructs to enable this "unification". One of these constructs is "function placeholders", which represent a general set of operations that are applicable on a file.
-> *What about the operations that don't fit in the general set? It is discussed later.*
+> *What about the operations that don't fit in the general set?*
+> *It is discussed later.*
 
-These placeholders are intended to be filled by a particular filesystem implementation. That's how the underlying implementation is hidden and a unified interface with standard verbs is provided to the userspace.
+These placeholders are intended to be filled by a particular storage filesystem driver. That's how multiple implementations coexist, and a unified interface with standard verbs is provided to the userspace.
 
 These placeholders are defined as function pointers with the following syntax.
 ```c
@@ -161,15 +160,19 @@ return_type (*operation)(args);
 
 Here, `operation` is a pointer to a function that takes `args` as arguments and returns a value of type `return_type`.
 
-For example, a file can be present on any storage hardware, managed by any storage filesystem, but we read it with the same `read()` function. It is possible because the function that initiates the job of "reading a file" is registered into the `(*read)(...)` placeholder by a storage filesystem implementation and it is invoked whenever `read` is called.
-```c
-// Conceptually ....
-read = &fs_specific_read;
-```
+---
 
-Without the VFS, the userspace has to figure out which hardware device and which storage filesystem it should interact with in order to read a particular file.
+For example, the VFS has a placeholder for the read operation. It is defined as `type (*read)(args)`.
+  - Each storage filesystem driver has a function that calls the appropriate storage hardware driver with the required information to start reading a file.
+  - This function is registered under the `(*read)(...)` placeholder by that storage filesystem driver. Whenever `read` is called, the control reaches this function.
+    ```c
+    // Conceptually ....
+    read = &fs_specific_read;
+    ```
 
-With the VFS, we have shifted this search from the userspace to the kernel space. The userspace simply specifies the operation and the kernel figures out how to perform it.
+> *The information above isn't merely a simplification, it's how it is implemented. However, there are a few more pieces involved here, which are discussed later.*
+
+Without the VFS, the userspace has to figure out everything in order to read a particular file. With the VFS, the search is shifted to the kernel. The userspace simply specifies the operation and the kernel figures out how to perform it.
 
 ---
 
@@ -181,7 +184,7 @@ If the storage hardware defines "what a file is", it is the one that will decide
 
 In that case, replacing the storage hardware with something else should also change the definition of "file", thus, "reading a file" as well.
 
-From this perspective, a "file" is simply an abstract idea and its definition is decided by an implementation, like the storage hardware defines a file as "a sequence of bytes".
+From this perspective, a "file" is simply an abstract idea and its definition is decided by an implementation, like the storage hardware defines a file as "a sequence of bytes". Similarly, a filesystem is an abstraction to manage files, be it "bytes on the disk", or something else.
 
 Then what is a file, as an abstract idea?
 
@@ -190,8 +193,9 @@ Then what is a file, as an abstract idea?
 In case of text/binary files, we have bytes that reside on a storage device. We have certain drivers that implement operations on these bytes, like read/write. We can have multiple such files on a single storage device.
 
   - If we consider the storage device a resource, then "bytes on the disk" is a particular entity of that resource.
-  - The resource defines a set of operations on its entities.
-  - To make its entities accessible from the userspace, the resource's software implementation registers these entities with the Virtual Filesystem, including the operations applicable on them. The VFS maintains an organized record of all the registered entities.
+  - The resource's driver defines a set of operations on these entities.
+  - The resource can keep these entities private to itself, or make them available to others.
+  - If the resource wants others to access its entities, the resource has to register its entities under a filesystem recognized by the VFS layer.
   - When the userspace requests an operation on an entity, the VFS looks up the entity's VFS record and invokes the function registered by the resource for that operation.
 
 ---
@@ -200,7 +204,7 @@ Right now, we are assuming that the storage device has only one kind of entity, 
   - A storage device carries a lot of attributes, each of which requires attention to make the storage device function in the intended way.
   - Take "power management", for example. A storage device can't operate without power. But does the userspace have any business with this attribute? No.
 
-A complex resource could have a large variety of attributes. Many of these attributes could be about critical components that the userspace has no business with. If the resource is allowed to define only one kind of entities, it is effectively making the entire resource accessible to the userspace.
+A complex resource could have a large variety of attributes. Many of these attributes could be about critical components that the userspace has no business with. If the resource is allowed to define only one kind of entity, it is effectively making the entire resource accessible to the userspace.
 
 That's the weak point in our model. The resource must be allowed to create multiple kinds of entities that map to different attributes of the resource. Each kind has a set of operations that are applicable to its entities. This allows a resource to make only the selected features available to the userspace.
 
@@ -224,7 +228,9 @@ The entities that have a VFS record are by choice made available to the userspac
 
 From this perspective, we have a resource that defines one or more types of entities, each with a set of operations to access and modify them.
 
-When a resource makes a type of entities accessible from the userspace, through the VFS, the entity's representation in the VFS is what a file is.
+If the resource wants its entities to be accessible by other components, it has to register them under a filesystem recognized by the VFS layer.
+  - Different types of entities could be registered under different filesystems.
+  - An entity's representation in the VFS is what a file is.
 
 To open a file, we create a session with the entity's VFS representation.
 
