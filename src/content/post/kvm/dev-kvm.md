@@ -94,46 +94,56 @@ Now that we have realized that a file is more than text or binary data, we can s
 
 # What is a file?
 
-The laptop market has two major players: "***MacOS***" and "***Windows***" laptops. There are specialized vendors that support laptops with a Linux-based distribution out-of the box, but they are not very common.
+The laptop market has two major OS options: "***MacOS***" and "***Windows***". Only a few vendors sell laptops with a Linux-based distribution out-of-the-box.
 
-While we can not purchase a Linux-based laptop laptop directly, we can change the OS to a Linux-based distribution like Debian or Arch, or other OS like FreeBSD, without changing the hardware. ***This is possible because the hardware and OS are separate entities.***
+Even if we purchase a Windows-based laptop, we can change the OS to a Linux-based distribution, like Debian or Arch, without changing the hardware. ***This is possible because the hardware and OS are separate entities.***
 
-Inside an operating system, there are multiple components, each designed to do a specific thing. There are drivers, a memory management system, processes, scheduler and so on. 
+An operating system is made up of various components (called subsystems), each designed for a specific purpose. For example, the memory management subsystem handles RAM management, while the scheduler is responsible for scheduling processes.
 
-It is obvious that we love "***choices***". However, not everything is swappable. For example, we can switch the OS, but not the memory management facility the chosen OS kernel provides.
-
----
-
-Among these is a component called "***filesystem***". In simple words, a filesystem is designed to manage files.
-> *Please note that this could be considered an over-simplification of the topic*.
-> *In case you are looking for a precise definition, please checkout other resources.*
-
-Because there are different types of files, there are different filesystems for them.
-
-A "***storage filesystem***" is used when we want our data to persist across reboots on non-volatile storage hardware like a SSD or HDD.
-  - A storage filesystem organizes a flat, unformatted array of storage blocks into a navigable hierarchy of human-readable files and directories while tracking space allocation and metadata.
-  - In simple words, a storage filesystem manages metadata about the data that we can see inside files.
-
-There are different ways to manage this metadata, each with different goals and trade-offs. That gives rise to different storage filesystems like ext4, xfs, btrfs, ntfs, and so on.
-
-> *You can gloss over this [Wikipedia](https://en.wikipedia.org/wiki/File_system) article to get an idea of it, although it is not required.*
-
-"***If a storage filesystem organizes the metadata of the data inside a file (among other things), who puts the data on the storage hardware?***"
-  - Suppose a storage filesystem also communicate with the storage hardware.
-  - Does that mean if there are 10 storage filesystems, then each of them must write the code to communicate with the storage hardware? The answer looks like a YES, is it?
-  - I mean, we can do that, but whether we should, is the real question. Obviously, we don't.
-  - `ext4` works regardless of an SSD or HDD. Does that mean there is `ext4_ssd` and `ext4_hdd`? NO.
-  - There is a separate component whose only job is to communicate with "a" storage hardware and the storage filesystems use it to interact with the storage hardware.
+Most of these components are fixed by the OS kernel to keep the management simple and efficient, but some of them come in different options. Storage filesystems are one such component.
 
 ---
 
-Different filesystems means the kernel must support them. How?
+A raw SSD or HDD is just a giant array of numbered blocks. We can read/write them directly only if we can remember which blocks to operate on.
 
-To manage this variety of filesystems, allow new ones to be created without disturbing anything, and give userspace a single unified way to access files regardless of their type, the Virtual File System (VFS) was created.
+A "***storage filesystem***" is the component that tracks which blocks are free and which blocks are reserved by which file, and organizes them into named files and directories (along with metadata like permissions and timestamps).
 
-The VFS abstracts different filesystems into one unified interface. Basically, all the complexity is shifted to the kernel space and the userspace is provided with generic, unified handlers, concealing all the details. The kernel takes care of everything.
+There are different approaches to this, which gives rise to different storage filesystems. For example, EXT4, XFS, BTRFS, NTFS, etc.
 
-Let's understand the virtual file system.
+---
+
+"***If a storage filesystem organizes the metadata of the data that makes a file (among other things), who puts the data on the storage hardware?***"
+
+There is software whose only job is to communicate with the storage hardware and perform operations on it.
+
+Why doesn't the storage filesystem do this itself?
+  - Operating a particular storage hardware is a standard process. The process can vary for different classes of storage hardware, but it remains standard in a particular class.
+  - That's why, the software that knows how to communicate with a particular storage hardware exist as a standalone component and a storage filesystem simply drives it.
+
+---
+
+Take a look at this [Wikipedia](https://en.wikipedia.org/wiki/Template:File_systems) page. We have so many storage filesystems.
+
+Just like the software that knows how to communicate with a storage hardware needs someone that drives it, i.e. a storage filesystem, that storage filesystem also needs someone that invokes it.
+
+A userspace application is the one that invokes it. For example, suppose we want to read a file. We have to open it, modify it, write it back, and close the connection.
+
+A laptop normally comes with a HDD or SSD and provides slots on the motherboard to insert more storage hardware. We can also connect them externally using USB, or Thunderbolt.
+
+This storage hardware is formatted with one or more storage filesystems.
+  - A storage hardware is a one big array of blocks that can be divided logically into smaller sections, each for a distinct purpose. These divisions are called partitions.
+  - For example, Windows often reserves 110 GB or so for the OS. The rest can be organized into one or more partitions.
+  - Each of these partitions is formatted with a storage filesystem, which decides how the blocks in that partition are organized.
+
+We have a variety of storage hardware and a variety of storage filesystems. How is a userspace application supposed to identify which of these are used by a particular file?
+
+A userspace application is supposed to invoke a simple `read` function and it is the OS kernel's headache to resolve it. And that's precisely what we do.
+
+The userspace has got a unified interface that conceals all the underlying details. This interface is called ***The Virtual FileSystem (VFS)***.
+
+The VFS abstracts different storage filesystems into one unified interface, shifting all the complexity to the kernel and providing the userspace with generic handlers.
+
+To understand files, we have to understand The Virtual FileSystem.
 
 # Virtual FileSystem (VFS)
 
@@ -258,13 +268,13 @@ Now we will explore the structures that implement the resource metadata and per-
 
 The following structures are relevant to this exploration.
 
-| Class | Structures | Files |
-| ----- | ---------- | ----- |
-| Resource Metadata | `inode` | [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12) |
-| Resource Metadata | `dentry` | [*root/include/linux/dcache.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/dcache.h?h=v7.2.12) |
-| Resource Metadata | `file_operations` | [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12) |
-| Per-Session Metadata | `file` | [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12) |
-| Process-level State | `files_struct` | [*root/include/linux/fdtable.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fdtable.h?h=v7.2.12) |
+| Structures | Files |
+| ---------- | ----- |
+| `inode` | [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12) |
+| `dentry` | [*root/include/linux/dcache.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/dcache.h?h=v7.2.12) |
+| `file_operations` | [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12) |
+| `file` | [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12) |
+| `files_struct` | [*root/include/linux/fdtable.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fdtable.h?h=v7.2.12) |
 
 
 > *Please note that these structures don't exist in isolation. Their shape is heavily influenced by one another, which naturally creates a circular dependency. A lot of these fields won't make full sense right now, and I recommend you not to force it. They'll make sense once we have the full picture.*
@@ -273,6 +283,8 @@ The following structures are relevant to this exploration.
 
 ***An inode (index node) is the kernel's master record for a single, distinct entity in a filesystem. It contains everything the OS needs to know about that entity, except its name.***
 > *We will discuss the WHY later.*
+
+***An inode (index node) is the kernel's master record for an entity implemented by a resource and organized by a filesystem. It contains everything the OS needs to know about that entity, except its name.***
 
 Inodes are local to a filesystem. That's why, the same inode number can exist in multiple filesystems. That means, an inode number is not enough to identify an inode. We need to know the filesystem it belongs to as well. However, that detail is not relevant here, so we will skip it.
 
