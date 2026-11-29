@@ -94,13 +94,11 @@ Now that we have realized that a file is more than text or binary data, we can s
 
 # What is a file?
 
-The laptop market has two major OS options: "***MacOS***" and "***Windows***". Only a few vendors sell laptops with a Linux-based distribution out-of-the-box.
-
-Even if we purchase a Windows-based laptop, we can change the OS to a Linux-based distribution, like Debian or Arch, without changing the hardware. ***This is possible because the hardware and OS are separate entities.***
+The laptop market has two major OS options: "***MacOS***" and "***Windows***". Only a few vendors sell laptops with a Linux-based distribution out-of-the-box. But we can change the OS to a Linux-based distribution, like Debian, without changing the hardware. ***This is possible as the hardware and OS are separate entities.***
 
 An operating system is made up of various components (called subsystems), each designed for a specific purpose. For example, the memory management subsystem handles RAM management, while the scheduler is responsible for scheduling processes.
 
-Most of these components are fixed by the OS kernel to keep the management simple and efficient, but some of them come in different options. Storage filesystems are one such component.
+The kernel provides only a single implementation for most of the components. For a few, it offers multiple options to choose from. Storage filesystems are one such component.
 
 ---
 
@@ -108,42 +106,40 @@ A raw SSD or HDD is just a giant array of numbered blocks. We can read/write the
 
 A "***storage filesystem***" is the component that tracks which blocks are free and which blocks are reserved by which file, and organizes them into named files and directories (along with metadata like permissions and timestamps).
 
-There are different approaches to this, which gives rise to different storage filesystems. For example, EXT4, XFS, BTRFS, NTFS, etc.
+There are different approaches to this, which gives rise to different storage filesystems. For example, EXT4, XFS, BTRFS, NTFS, etc. Take a look at this [*Wikipedia*](https://en.wikipedia.org/wiki/Template:File_systems) page.
 
 "***If a storage filesystem organizes the metadata of the data that makes a file (among other things), who puts the data on the storage hardware?***"
 
-Each class of storage hardware has a standardized way of operating on it. It is implemented as a standalone component and the storage filesystem simply drives it.
+Each class of storage hardware has a standard way of operating it. Therefore, it is implemented as standalone software and the storage filesystems simply use it.
 
 ---
 
-Take a look at this [*Wikipedia*](https://en.wikipedia.org/wiki/Template:File_systems) page. We have so many storage filesystems.
+Just like the software that knows how to communicate with storage hardware needs someone to drive it, i.e. a storage filesystem, that storage filesystem also needs someone to invoke it.
 
-Just like the software that knows how to communicate with a storage hardware needs someone that drives it, i.e. a storage filesystem, that storage filesystem also needs someone to invoke it.
-
-A laptop normally comes with a HDD or SSD and provides slots on the motherboard to insert more storage hardware. We can also connect them externally using USB, or Thunderbolt.
+A laptop typically comes with a HDD or SSD. We can connect more storage hardware either externally using the USB or Thunderbolt ports, or internally if the motherboard has the required slots.
 
 This storage hardware is formatted with one or more storage filesystems.
-  - A storage hardware is a one big array of blocks that can be divided logically into smaller sections, each for a distinct purpose. These divisions are called partitions.
+  - Storage hardware is a one big array of blocks that can be divided logically into smaller sections, each for a distinct purpose. These divisions are called partitions.
   - For example, Windows often reserves 110 GB or so for the OS. The rest can be organized into one or more partitions.
   - Each of these partitions is formatted with a storage filesystem, which decides how the blocks in that partition are organized.
 
-This software that implements these storage filesystem and storage hardware communication is called a "***driver***".
+The software that implements these storage filesystems and storage hardware communication is called a "***driver***".
 
 ---
 
-So, we have a variety of storage hardware and a variety of storage filesystems.
-
-If a component, let's say, a userspace application, wants to read/write a file, it has to determine a few things. Only then it would be able to read/write that file.
+So, we have a variety of storage hardware and a variety of storage filesystems. If a component, let's say, a userspace application, wants to read/write a file, it has to determine a few things. Only then would it be able to read/write that file.
   1. The storage device the file is on.
   2. The partition on that device containing the file.
   3. The storage filesystem the partition is formatted with.
   4. The metadata of that file in that storage filesystem to locate it on the disk.
 
-A component that simply wants to interact with a file has no business finding out how the OS kernel has implemented that file. It simply wants a `read` function that reads a file for it. It is the OS kernel's headache to resolve the underlying details. Isn't that what we do already? Yes.
+A component that simply wants to interact with a file has no business finding out the details. It simply needs a function, called `read`, that reads a file for it. It is the OS kernel's headache to resolve the underlying details.
 
-The Linux kernel provides an interface that unifies all the storage filesystems into one interface, offloading the complexity from the userspace to the kernel, providing the userspace with generic handlers.
+But isn't that what we do already? Exactly.
 
-It is called ***The Virtual FileSystem (VFS)***. To understand files, we have to understand this.
+The Linux kernel has a component that hides all the details of communication from the consumer and provides a unified accessibility layer. It is called ***The Virtual FileSystem (VFS)***.
+
+To understand files, we have to understand this.
 
 # Virtual FileSystem (VFS)
 
@@ -151,7 +147,7 @@ As with every abstraction, the VFS provides certain constructs to enable this "u
 > *What about the operations that don't fit in the general set?*
 > *It is discussed later.*
 
-These placeholders are intended to be filled by a particular storage filesystem driver. That's how multiple implementations coexist, and a unified interface with standard verbs is provided to the userspace.
+These placeholders are intended to be filled by a particular storage filesystem driver. That's how multiple implementations coexist, and a unified interface with standard verbs is provided.
 
 These placeholders are defined as function pointers with the following syntax.
 ```c
@@ -172,7 +168,7 @@ For example, the VFS has a placeholder for the read operation. It is defined as 
 
 > *The information above isn't merely a simplification, it's how it is implemented. However, there are a few more pieces involved here, which are discussed later.*
 
-Without the VFS, the userspace has to figure out everything in order to read a particular file. With the VFS, the search is shifted to the kernel. The userspace simply specifies the operation and the kernel figures out how to perform it.
+Without the VFS, the caller has to figure out everything in order to read a particular file. With the VFS, the search is shifted to the kernel. The caller simply specifies the operation and the kernel figures out how to perform it.
 
 ---
 
@@ -196,7 +192,7 @@ In case of text/binary files, we have bytes that reside on a storage device. We 
   - The resource's driver defines a set of operations on these entities.
   - The resource can keep these entities private to itself, or make them available to others.
   - If the resource wants others to access its entities, the resource has to register its entities under a filesystem recognized by the VFS layer.
-  - When the userspace requests an operation on an entity, the VFS looks up the entity's VFS record and invokes the function registered by the resource for that operation.
+  - When a caller, let's say, a userspace application, requests an operation on an entity, the VFS looks up the entity's VFS record and invokes the function registered by the resource for that operation.
 
 ---
 
@@ -222,7 +218,7 @@ Entities        e1  e2  e3  e4    e1  e2  e3  e4      e1  e2  e3  e4
 VFS Record      v1  v2                v3  v4
 ```
 
-The entities that have a VFS record are by choice made available to the userspace, while the entities that don't have a VFS record are by choice retained for the kernel alone.
+The entities that have a VFS record are by choice made available to the external components, while the entities that don't have a VFS record are by choice retained for that resource alone.
 
 ---
 
@@ -251,7 +247,7 @@ In all the cases, the file is the VFS record of the entity.
 
 ---
 
-***Therefore, the virtual filesystem is an accessibility layer connecting entities defined by different resources with the userspace via a unified interface. The VFS record representing these entities is what a file is.***
+***Therefore, the virtual filesystem is an accessibility layer connecting entities defined by different resources with consumers via a unified interface. The VFS record representing these entities is what a file is.***
 
 That's the crux of "types of files" in Linux.
 
@@ -266,13 +262,18 @@ As with every abstraction, there are tradeoffs.
   - **The "one-size-fits-all" overhead**. The constructs in the VFS are generic, so they naturally include a large number of fields, many of which might not be relevant to all entities. But the penalty has to be paid.
   - **"Interface Mismatch"**. The VFS defines a set of function placeholders for file operations. They are usually the ones that are common to all kinds of files. When a resource has to define operations that don't fit in them, it has to use an `ioctl`, which has its own disadvantages that are discussed later.
 
-It's time to explore the structures that implement these ideas.
+It's time to explore the constructs in the VFS that implement these ideas.
 
-# Kernel Structures
+# VFS Constructs
 
-Now we will explore the structures that implement the resource metadata and per-session metadata. The resource that backs a file is discussed later.
+DISCUSS TYPES OF FS.
+> *The lifecycle of a filesystem is not relevant to us, so it is not discussed here.*
 
-The following structures are relevant to this exploration.
+
+The following structures in the VFS are relevant to us.
+
+Two important notes.
+> *Resource and company will be discussed later.*
 
 | Structures | Files |
 | ---------- | ----- |
@@ -285,14 +286,21 @@ The following structures are relevant to this exploration.
 
 > *Please note that these structures don't exist in isolation. Their shape is heavily influenced by one another, which naturally creates a circular dependency. A lot of these fields won't make full sense right now, and I recommend you not to force it. They'll make sense once we have the full picture.*
 
-## Resource Metadata (Inode)
+## An Entity's Representation (Inode)
 
-***An inode (index node) is the kernel's master record for a single, distinct entity in a filesystem. It contains everything the OS needs to know about that entity, except its name.***
-> *We will discuss the WHY later.*
+***An inode (index node) is an entity's representation under a filesystem in the VFS. It contains everything the OS needs to know about the entity, except its name.***
+> *Why the name is not included is discussed later.*
 
-***An inode (index node) is the kernel's master record for an entity implemented by a resource and organized by a filesystem. It contains everything the OS needs to know about that entity, except its name.***
+Inodes are local to a filesystem, so the same inode number can exist in multiple filesystems.
 
-Inodes are local to a filesystem. That's why, the same inode number can exist in multiple filesystems. That means, an inode number is not enough to identify an inode. We need to know the filesystem it belongs to as well. However, that detail is not relevant here, so we will skip it.
+An inode is a reference-counted object. As long as there is a reference to it, it will exist. The moment it drops to 0, and there is no session currently using it, the VFS inode is released.
+  - If the inode is for a regular or directory file, the associated entity is deleted as well.
+  - If the inode is for a symbolic link, only the inode and the associated path string are released. The file it points to remains unaffected.
+  - For device files, only the inode is released. The device representation remains unaffected.
+  - Pipes and sockets work differently. They aren't relevant here.
+
+> *All the unknown terms here are discussed in appropriate sections later.*
+
 
 Note: Only 15/56 members are relevant here. The complete struct can be accessed at [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12#n762).
 
@@ -300,14 +308,14 @@ Note: Only 15/56 members are relevant here. The complete struct can be accessed 
 struct inode {
   umode_t i_mode;
 
-  kuid_t i_uid;
-  kgid_t i_gid;
+  kuid_t  i_uid;
+  kgid_t  i_gid;
 
-  u64    i_ino;
+  u64     i_ino;
 
   union {
-    const unsigned int i_nlink;
-    unsigned int __i_nlink;
+    const unsigned int i_nlink; 
+    unsigned int     __i_nlink;
   };
 
   dev_t  i_rdev;
@@ -343,14 +351,14 @@ Below is a description of each field.
 | `i_uid`   | User ID of the file owner. |
 | `i_gid`   | Group ID of the file. |
 | `i_ino`   | A 64-bit unique identifier (inode number) for this inode in its filesystem. |
-| `i_nlink` | Number of hard links pointing to this inode. |
+| `i_nlink` | Number of references (hard links) pointing to this inode. |
 | `i_rdev`  | Device number. Only meaningful for character and block device files. Discussed later in the devices section. |
 | `i_size`  | File size in bytes. For regular files, indicates content length; for device nodes like `/dev/kvm`, it is 0. |
 | `i_atime_sec`, `i_atime_nsec` | Timestamp of the last file access (seconds and nanoseconds). |
 | `i_mtime_sec`, `i_mtime_nsec` | Timestamp of the last file content modification (seconds and nanoseconds). |
 | `i_ctime_sec`, `i_ctime_nsec` | Timestamp of the last inode status/metadata change (seconds and nanoseconds). |
-| `i_fop` | Pointer to the `struct file_operations` instance associated with this inode. Discussed later in the devices section. |
-| `i_cdev`<br>in the last union | Pointer to `struct cdev`. Cached in the union once the character device is resolved. |
+| `i_fop` | Pointer to the operations table defined for the entity by its resource. Discussed later in the devices section. |
+| `i_cdev`<br>in the last union | Pointer to `struct cdev`. Cached in the union once the character device is resolved. Discussed later in the devices section. |
 | `i_link`<br>in the last union | Pointer to the target path string when the inode represents a symbolic link. |
 
 
