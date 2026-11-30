@@ -634,23 +634,22 @@ We have already explored the structures that store the metadata. The next detail
   - How an endpoint is implemented is of no concern to us. But how that endpoint is connected to the generic one is what we need to understand.
 
 
-## Operations
+## Operations on Entities
 
-To work on inodes, we have `inode_operations`. To work on files, we have `file_operations`. To work on dentries, we have `dentry_operations`, and so on. I bet you can not find a structure simpler than `struct *_operations`, even `struct dentry` looks complicated in front of them.
+We know that a resource defines different types of entities and operations that are applicable on them. These operations are implemented by the resource's driver. The resource has to register these operations with the VFS.
 
-Before we explore them, I recommend you to take a look at the full declarations of `file_operations` and `inode_operations` structures in [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12). They are at lines 1921 and 1998 respectively.
+In this section, we will discuss how this registration works and how these operations are eventually invoked.
 
-You can notice a lot of familiar names here, like `*read`, `*write`, `*mmap`, `*open`, `*link`, `*symlink`, `*unlink`, `*rmdir`, and `*rename` etc. These are the generic endpoints defined by the VFS.
-
-However, it is important to mention that these endpoints are generic with respect to the kernel space. When a process calls `open()`, it doesn't resolve to the `open()` defined in `file_operations`. There is one more indirection between them and we will explore it later.
-> *This detail might not make sense yet, but it was necessary to mention.*
+First of all, the method discussed here is not exclusive to a resource only. It is a general pattern used globally in the Linux kernel. Even inodes use them.
 
 ---
 
-To understand how a generic endpoint like `(*read)` is connected to an actual filesystem specific `read` implementation, we have to explore a problem and find a solution to it. That's it.
+If you are aware of object oriented programming, you would know that we define a class, which would have some members and methods. When an object is created, it has all those members and methods. That's the thing we have to implement, but in C.
 
-The problem is quite simple. "***How we can get*** `object.method(args)` ***like semantics in C?***" Once we understand that, we will understand the whole mechanism.
-> *I am sure many of you already understand this. As said, the problem is really simple. However, walking through it would help us understand the whole mechanism with a reasoning grounded in ____ FILL THIS PLACEHOLDER.*
+Basically, we need `object.method(args)` like semantics in C. That's essentially the whole mechanism.
+> *I am sure many of you already understand this, in which case, you can skip this part and jump to the conclusion of this heading.*
+
+Let's implement this ourselves.
 
 ---
 
@@ -661,12 +660,13 @@ struct BankAccount {
   int balance;
 };
 
-void acc_deposit(struct BankAccount*, unsigned int){ /* body */}
-void acc_withdraw(struct BankAccount*, unsigned int){ /* body */}
+void acc_deposit(struct BankAccount*, unsigned int){ /* body */ }
+void acc_withdraw(struct BankAccount*, unsigned int){ /* body */ }
 ```
 
-We can simply call the functions to perform a deposit, or withdraw. But we need `object.method(args)` semantics. How we can get that? Just define a function pointer inside the struct and we can access it with the `dot` method. Simple enough!
+We can simply call the functions to perform a deposit/withdraw. But we need `object.method(args)` semantics!
 
+Since C doesn't allow functions inside structures, we can declare function pointers.
 ```c
 struct BankAccount {
   uint8_t type;
@@ -677,55 +677,23 @@ struct BankAccount {
 };
 ```
 
-For many people, function pointers aren't common. Up until here, I myself knew the term only. So here is a simple explanation.
-  - `void` is the return type of the function this "function pointer" points to.
-  - `(*deposit)` and `(*withdraw)` are the names of the function pointers. The function itself might be named something else.
-  - `(struct BankAccount*, unsigned int)` are the arguments accepted by the function that the pointer(s) points to.
-  - Therefore, the syntax is:
-    ```c
-    return_type (*function_pointer_name)(argument_types);
-    ```
-
----
-
-Anyways, now we have `object.method(args)` like semantics. All we need to do is to point these members to the actual functions.
+Now we have `object.method(args)` like semantics. All we need to do is to point these members to the actual functions.
 ```c
 struct BankAccount myAcc = {
-  .deposit  = &deposit,
-  .withdraw = &withdraw,
+  .deposit  = &acc_deposit,
+  .withdraw = &acc_withdraw,
 };
 
-myAcc.acc_deposit(&myAcc, 1000);
-myAcc.acc_withdraw(&myAcc, 200);
+myAcc.deposit(&myAcc, 1000);
+myAcc.withdraw(&myAcc, 200);
 ```
 
-Right now, we have two functions pointers, so 16 bytes per-instance of `struct BankAccount`. How about having 100 instances of it? 1600 bytes of memory. Not a big deal.
+Right now, we have two function pointers, so 16 bytes per-instance. How about 20 function pointers and 1000 instances? `(20*8)*1000` is `160,000` bytes, or ~156 KiB. The memory required is growing linearly with number of instances.
 
-Now increase the number of function pointers and the instances of `struct BankAccount`.
-  - If we have 50 pointers and 1000 instances, that's `50*8*1000` = `400,000` bytes, or 390 KiB.
-  - If we have 50 pointers and 5,000 instances, that's `50*8*5000` = `2,000,000` bytes, or 1.9 MiB.
+The functions are defined once, so their addresses are fixed. How about combining these function pointers into one structure and initializing one instance of it on static storage?
 
-We can notice that the memory requirement is growing linearly with the number of instances.
+Every `struct BankAccount` instance will carry only one pointer, regardless of how many actual function pointers are defined. The overhead per-instance is constant now.
 
-Think about it, what is this memory eventually used for? The functions are defined once and each struct is individually pointing to the same set of functions.
-
-Ask yourself, is this necessary? If you have understood the problem, the answer is likely not. The design is not efficient for a kernel component, or anything, in general.
-
-So, how we can improve this design?
-
----
-
-Right now, the function pointers are stored within the struct definition, so each instance separately reserves space for them.
-
-The functions are defined once, so their address is fixed, so are the pointers to them. How about restricting the struct to only the data that varies across instances and keep the shared things separately?
-
-We can store the pointers to the functions in one place and every instance just point to that collection, instead of pointing to every single function separately.
-
-It would do two things immediately. 1) Simplify the design. 2) Eliminate unnecessary memory consumption.
-
-In this design, the majority of the struct fields are for instance-specific data. Data that is common to all instances will exist as a shared object and the instance will have a pointer to it.
-
-We can make the following modifications.
 ```c
 struct BankAccount;
 struct BankAccountOps;
@@ -733,7 +701,7 @@ struct BankAccountOps;
 struct BankAccount {
   uint8_t type;
   unsigned int balance;
-  struct BankAccountOps* acc_ops;
+  const struct BankAccountOps* acc_ops;
 };
 
 struct BankAccountOps {
@@ -745,181 +713,47 @@ void acc_deposit(struct BankAccount*, unsigned int){ /* body */ }
 void acc_withdraw(struct BankAccount*, unsigned int){ /* body */ }
 
 static const struct BankAccountOps ops_struct = {
-  .deposit  = &acc_deposit;
-  .withdraw = &acc_withdraw;
-}
+  .deposit  = &acc_deposit,
+  .withdraw = &acc_withdraw,
+};
 
 void init_account(struct BankAccount* acc_ref){
   acc_ref->acc_ops = &ops_struct;
 }
 ```
-  - The functions are defined once.
-  - The pointer to these functions are defined once in static storage. Using `const` ensures that the table goes in `.rodata` and become immutable at runtime.
-  - The pointer to the pointer table is per-instance.
+
+Using `const` ensures that the table goes in `.rodata` and becomes immutable at runtime.
+
+The complete implementation can be accessed via this [*GitHub Gist*](https://gist.github.com/aggrawal-ankur/4a6265ba09a93bc78b4eb9c99171a23c).
+
+We have introduced two account types: savings and current and a few more methods. Generally, savings account pay interest on the deposit, but current accounts don't. This makes the implementation of `(*getInterestRate)` different for both account types.
 
 ---
 
-Let's complete this implementation.
-```c
-#include <stdio.h>
-#include <stdint.h>
+Let's connect this with the VFS.
 
-struct BankAccount;
-struct BankAccount_ops;
+The VFS provides several templates. Our primary focus needs to be on `struct file_operations`.
 
-struct BankAccount {
-  uint8_t flags;
-  unsigned int balance;
-  const struct BankAccount_ops* acc_ops;
-};
+A resource creates one instance for each type of entity it wants to expose and populates the relevant function pointers; the rest are automatically `NULL`, as it is initialized on static storage.
 
-#define ACC_TYPE_SAVINGS    (1 << 0)
-#define ACC_TYPE_CURRENT    (1 << 1)
+When an entity of that type is created, a pointer to the relevant `file_operations` instance is stored in its inode
+> *This is largely true, but involves a detail which we will discuss in the devices section.*
 
-struct BankAccount_ops {
-  void (*deposit)(struct BankAccount*, unsigned int);
-  int  (*withdraw)(struct BankAccount*, unsigned int);
-  int  (*fetchBalance)(struct BankAccount*);
-  void (*getInterestRate)(struct BankAccount*);
-};
-
-void acc_deposit(struct BankAccount* acc_ref, unsigned int amt){
-  printf(
-    "Prior Balance: Rs. %u\n",
-    acc_ref->acc_ops->fetchBalance(acc_ref)
-  );
-
-  acc_ref->balance += amt;
-  printf("Deposited Rs. %u\n", amt);
-
-  printf(
-    "New Balance: Rs. %u\n\n",
-    acc_ref->acc_ops->fetchBalance(acc_ref)
-  );
-}
-
-int acc_withdraw(struct BankAccount* acc_ref, unsigned int amt){
-  printf(
-    "Prior Balance: Rs. %u\n",
-    acc_ref->acc_ops->fetchBalance(acc_ref)
-  );
-
-  if (amt > acc_ref->balance) {
-    printf("Insufficient Funds.\n");
-    return 1;
-  }
-
-  acc_ref->balance -= amt;
-  printf("Withdrawed Rs. %u\n", amt);
-
-  printf(
-    "New Balance: Rs. %u\n\n",
-    acc_ref->acc_ops->fetchBalance(acc_ref)
-  );
-
-  return 0;
-}
-
-int acc_fetchBalance(struct BankAccount* acc_ref){
-  return acc_ref->balance;
-}
-
-void acc_GetInterestRateSavings(struct BankAccount* acc_ref){
-  printf("Interest Rate: 6 percent.\n\n");
-}
-
-void acc_GetInterestRateCurrent(struct BankAccount* acc_ref){
-  printf("Interest Rate: Not Applicable.\n\n");
-}
-
-static const struct BankAccount_ops acc_ops_savings = {
-  .deposit  = &acc_deposit,
-  .withdraw = &acc_withdraw,
-  .fetchBalance = &acc_fetchBalance,
-  .getInterestRate = &acc_GetInterestRateSavings
-};
-
-static const struct BankAccount_ops acc_ops_current = {
-  .deposit  = &acc_deposit,
-  .withdraw = &acc_withdraw,
-  .fetchBalance = &acc_fetchBalance,
-  .getInterestRate = &acc_GetInterestRateCurrent
-};
-
-void init_acc(struct BankAccount* acc_ref, int type){
-  acc_ref->flags = type;    /* Since no flags exist already, no need to use |= . */
-
-  if (type == ACC_TYPE_SAVINGS) {
-    acc_ref->acc_ops = &acc_ops_savings;
-  }
-  else if (type == ACC_TYPE_CURRENT) {
-    acc_ref->acc_ops = &acc_ops_current;
-  }
-}
-
-int main(void){
-  struct BankAccount savingsAccount = {0};
-  init_acc(&savingsAccount, ACC_TYPE_SAVINGS);
-
-  savingsAccount.acc_ops->deposit(&savingsAccount, 1000);
-  savingsAccount.acc_ops->withdraw(&savingsAccount, 200);
-  savingsAccount.acc_ops->getInterestRate(&savingsAccount);
-
-  struct BankAccount currentAccount = {0};
-  init_acc(&currentAccount, ACC_TYPE_CURRENT);
-
-  currentAccount.acc_ops->deposit(&currentAccount, 200000);
-  currentAccount.acc_ops->getInterestRate(&currentAccount);
-}
-```
-  - We have introduced two account types: savings and current.
-  - A few more operations are introduced.
-  - Generally, savings account pay interest on the deposit, but current accounts don't. This makes the implementation of `(*getInterestRate)` different for both account types. This one is important.
-
-Run this program.
-```bash
-$ gcc oop-c.c -o run
-$ ./run
-```
-  - Tested on gcc version 14.2.0 (Debian 14.2.0-19).
+When a session is opened with an inode, the `file_operations` field of the inode is copied into the `file_operations` field of the `struct file` instance.
 
 ---
 
-Let's connect this understanding to the VFS.
+Earlier I have mentioned that the `(*read)` placeholder in the VFS (i.e. `file_operations`) is not what the userspace `read()` resolves to.
 
-The VFS provides several templates of operations. Our primary focus needs to be on `struct file_operations`.
-
-A template, by itself, is meaningless unless an instance of it is defined. Who defines these instances? Any kernel subsystem that exposes a resource as a file descriptor.
-
-For example, search `"static const struct file_operations"` on the GitHub frontend of the Linux kernel source code. You will find hundreds of files. [Mine](https://github.com/search?q=repo%3Atorvalds%2Flinux+%22static+const+struct+file_operations%22&type=code) shows 864 files with multiple occurrences.
-
-The VFS provides standard, pre-built operation templates so that basic file systems and devices don't have to start from scratch.
-
-Whenever a specialized subsystem or driver takes control of an open file, its custom `file_operations` table replaces the default one. After that, all the invocations are directly routed to the specific implementation.
-
----
-
-Let's have a look at some of these.
-
-[*root/fs/ext4/file.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/ext4/file.c?h=v7.2.12#n908) defines `ext4_file_operations`, which provides implementations for operations that can be performed on a regular file residing on an ext4 filesystem.
-
-[*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12#n449) defines `def_chr_ops`, i.e. "default character device operations", which is the starter table for every single character device in Linux. It's only job is to find the actual operations implementation associated with the device and update the pointer to it.
-
----
-
-During the start of this section, I have mentioned that the `(*open)` in `file_operations` is not what the userspace `open()` resolves to.
-
-This is the last detail we need to explore to complete our understanding of the VFS, given the pursuit. After that, all we have to do is explore the details specific to character devices.
+This is the last detail we need to explore, before we can start exploring the resource side.
 
 ## The SYSCALL Indirection
 
-We will take the example of `(*read)`.
-
 Starting from line 1761 in [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12#n1761), there are some function declarations with the `vfs_*` prefix. As we go down, we can find `vfs_read` on line 2076.
 
-`vfs_read` is defined in [*root/fs/read_write.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/read_write.c?h=v7.2.12#n554) starting from line 554. However, I want you to gloss over this file starting from line 483 up until 583. You will notice four functions with the word `read` in them: `new_sync_read`, `__kernel_read`, `kernel_read`, `vfs_read`, `ksys_read`.
+`vfs_read` is implemented in [*root/fs/read_write.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/read_write.c?h=v7.2.12#n554). I want you to skim through this file starting from line 483 up until 583. We can notice four functions with `read` in them, i.e. `new_sync_read`, `__kernel_read`, `kernel_read`, and `vfs_read`. `ksys_read` is on line 705.
 
-Scroll 150 lines down to line 723 and you can see a `SYSCALL_DEFINEx` instruction.
+Scroll down to line 723 and we can see a `SYSCALL_DEFINEx` macro.
 ```c
 SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
 {
@@ -927,29 +761,24 @@ SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
 }
 ```
 
-`SYSCALL_DEFINEx` is a macro that defines a syscall. Since a syscall can take 0-6 macros, there are 7 versions of this macro where `x` refers to the number of arguments. This is the syntax:
+`SYSCALL_DEFINEx` is a macro that defines a syscall. Since a syscall can take 0-6 arguments, there are 7 versions of this macro where `x` refers to the number of arguments. This is the syntax:
 ```c
 SYSCALL_DEFINEx(
-  syscall_name
-  arg1_type, arg1_name
-  arg2_type, arg2_name
+  syscall_name,
+  arg1_type, arg1_name,
+  arg2_type, arg2_name,
   ...
+  argX_type, argX_name
 )
 ```
 
-The userspace `read()` invocation after the syscall transition calls `ksys_read()`, which calls `vfs_read()`, which calls the function referred to by `file->f_op->read()` or invoke `new_sync_read()`. They resolve to the component specific implementation.
-
-You will find similar indirection for others as well.
+The userspace `read()` invocation, after the syscall transition, calls `ksys_read()`, which calls `vfs_read()`, which calls the function referred to by `file->f_op->read()` or invokes `new_sync_read()`, both resolves to the driver-specific implementation.
 
 ---
 
-That's enough of the Virtual Filesystem. Obviously it has more details, but they aren't relevant to us.
+That's all we need to know about the Virtual FileSystem. It is definitely a fraction of it, but enough for us, given the pursuit.
 
-In our exploration, we have learned that what we perceive as a file is made up of two components.
-  1. A resource.
-  2. Metadata about the resource.
-
-We have already explored the "*metadata*" and the "*instance*" parts of a file. However, the exploration was partial as many fields didn't made any sense. We have to explore the third component, i.e. the resource backing a file, to complete our understanding. This is where we will explore devices as well.
+It's time to explore the resource that creates these entities and operation tables.
 
 # The Resource Behind a File
 
