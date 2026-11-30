@@ -403,6 +403,8 @@ Below is a description of each field.
 | `f_ref`   | A `struct file` instance can be shared across processes via `fork()`, or file descriptors can be copied using `dup()` or `dup2()`, in which case, they point to the same `struct file` instance and this field **counts those references**.<br>The `struct file` instance and the per-session state are released only when `f_ref` drops to 0. |
 
 
+"***In this text, we will use the term "file" to represent what we perceive as a file and `struct file` to represent the per-session metadata.***"
+
 ## Directory Files
 
 The data blocks of a regular file consist of bytes, be it text or binary. The data blocks of a directory file contain an array of records mapping human-readable strings to inode numbers.
@@ -531,21 +533,16 @@ The genius of soft links is used in version switching. It's like creating a perm
 
 ## Organizing Open Sessions
 
-In userspace, a file is generally opened by calling `open()` or similar functions. That happens inside a process. Therefore, the kernel organizes the open sessions on a per-process basis.
+In userspace, a file is generally opened by calling `open()` or similar functions. That happens inside a process. Therefore, the kernel organizes the open sessions on a per-process basis using `struct files_struct`.
 
-**Note: 4/6 and 7/11 members are relevant, respectively. The complete structs can be accessed at [*root/include/linux/fdtable.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fdtable.h?h=v7.2.12#n24).**
+An open session is also called an "***open file description***".
+
+**Note: 7/11 members are relevant. The complete struct can be accessed at [*root/include/linux/fdtable.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fdtable.h?h=v7.2.12#n24).**
 
 ```c
 #define BITS_PER_LONG   64   /* root/include/asm-generic/bitsperlong.h */
 
 #define NR_OPEN_DEFAULT BITS_PER_LONG
-
-struct fdtable {
-  unsigned int max_fds;
-  struct file  __rcu **fd;
-  unsigned long *close_on_exec;
-  unsigned long *open_fds;
-};
 
 struct files_struct {
   atomic_t count;
@@ -560,82 +557,71 @@ struct files_struct {
   struct file __rcu * fd_array[NR_OPEN_DEFAULT];
 };
 ```
+> *`__rcu` is not relevant here. We can safely skip it.*
 
-Normally I prefer tables to explain struct fields. But the indirection here is absolutely crazy, which is why I am making an exception here.
+### fd_array
 
-Indirection often feels ridiculous, until you know why it exists.
+`fd_array` is a collection of pointers to `struct file` objects. Each valid pointer corresponds to an active session.
 
-These structs are quite simple, but there is a problem that has made them complex. Once we understand that problem, we will understand this indirection. And the best part is that we have already seen this indirection at play, the worse part is that what we have seen is a miniature version of this, which makes the gap huge and we are not able to see the indirection at play immediately.
+When a new session is created, a pointer to its `struct file` instance is cached here and the array index is returned to the userspace process. This is what we call "***a file descriptor***".
+  - It is the userspace's key to access an open file description and perform an operation on the underlying entity.
+  - It is process-local and opaque, so it doesn't reveal internal kernel state.
 
-Let's start.
-> *By the way, I recommend not focus on `__rcu`. It is not necessary.*
+Technically, there is a limit on how many sessions a process can create, which means, we can create a compile-time object with that count. However, normal processes open only a few sessions simultaneously, so most of the capacity will be unused, thus wasted.
 
----
+That's why, a compile-time `fd_array` is provided with `NR_OPEN_DEFAULT` (64) entries. This avoids heap overhead in general cases. If a process ends up opening more than 64 sessions, heap is used, which we will discuss shortly.
 
-`fd_array` is a collection of `struct file` pointers, where each pointer correspond to an open file description.
-  - Since it is an array, each pointer is on an index. This index is what that is returned to the userspace by the name "***file descriptor***". Therefore, a file descriptor is an opaque, process-local integer that is returned to the userspace.
-  - Whenever a process performs an operation using this integer, let's say `read()`, this integer is used to find the `struct file` instance corresponding to it, i.e. `files_struct->fd_array[fd]` and things continue afterwards. It is the "***one-and-only***" key to access an open file description.
-  - This array is initialized with `NR_OPEN_DEFAULT` (64) entries. This provides a compile-time start, preventing initial heap overhead.
-  - Normally a process don't use these many file descriptors, but if a process ends up opening more than 64 files, what happens? Wait.
+The kernel has to track how many pointers are currently occupied to determine when an extension is required. Discussed next.
 
----
+### Bitmaps
 
-`close_on_exec_init[1]` is a bitmap tracking which file descriptors have the `O_CLOEXEC` flag set.
+`close_on_exec_init[1]` tracks which file descriptors have the `O_CLOEXEC` flag set. EXPLAIN IT.
 
-`open_fds[1]` is a bitmap tracking which file descriptors are currently open.
+`open_fds_init[1]` tracks which file descriptors are currently open.
 
-Both of them are `unsigned long`, so they have `NR_OPEN_DEFAULT` bits (64) corresponding to 64 initial file descriptions. But they are declared as singleton arrays, instead of `unsigned long` variables. Why? Wait.
+Both of them are `unsigned long` declarations, so they have the same number of bits as there are compile-time entries in `fd_array`, i.e. 64. So, 64 bits for 64 initial file descriptors.
 
----
+Why they are declared as singleton arrays, instead of `unsigned long` variables. We will discuss it shortly.
 
-If we expand the `fdtable` member in the `files_struct`, we get:
+### fdtable
+
+By the name alone, it looks like a "file descriptor table".
+
+Based on what we know already, a minimal file descriptor table needs an array of pointers to `struct file` objects, and a way to track the active ones.
+
+**Note: 4/6 members are relevant. The complete struct can be accessed at [*root/include/linux/fdtable.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fdtable.h?h=v7.2.12#n24).**
 ```c
-struct files_struct {
-  atomic_t count;
-  struct fdtable __rcu *fdt;
-
-  /* fdtable fields */
-  unsigned int max_fds;
-  struct file  __rcu **fd;
+struct fdtable {
+  unsigned int   max_fds;
+  struct   file  __rcu **fd;
   unsigned long *close_on_exec;
   unsigned long *open_fds;
-  /* fdtable fields */
-
-  unsigned int next_fd;
-  unsigned long close_on_exec_init[1];
-  unsigned long open_fds_init[1];
-  struct file __rcu * fd_array[NR_OPEN_DEFAULT];
 };
 ```
 
-Here,
-  - `fd` points to `*fd_array[64]`.
-  - `close_on_exec` points to `*close_on_exec_init[1]`.
-  - `open_fds` points to `*open_fds_init[1]`.
+`fdtable` has both of these fields, along with a few others, but they are pointers, not full embeddings, which implies the actual structures exist somewhere else, most likely on heap.
 
-Now think about it. Why three members of this struct are pointing to the other three members of the same struct?
+When a process opens more than what the compile-time allocation can manage, we have to reallocate these objects on heap. When we do this, something must be updated to point to them instead. Pointers in `fdtable` points to these reallocated objects.
 
-This definitely looks ridiculous, but as I have said, we have seen this before. You might not be able to recall it, but two variable names are all that is required to magically bring it back to your memory. I recommend you to revisit `d_name` and `d_shortname` in `struct dentry`.
+Just like the compile-time objects can be exhausted, so as the reallocation on heap, in which case, we have to reallocate again. We can keep this process running, but we have a problem here.
 
-  - We had `d_name.name` pointing to `d_shortname.string` if the filename was short (< 40 characters).
-  - If it was longer, `d_name.name` would point to the dynamically allocated string.
+In a multi-threaded environment, all the threads belonging to a process share the same `files_struct`. If concurrency is not managed, we might become a victim of a race condition.
 
-What did we gained from this? I hope I don't have to remind that, at least.
-  - In practice, most filenames are short, and the 40 character limit was probably found enough, so they created a compile-time object for it.
-  - This removes the overhead of heap allocation for the common case. In rare cases, we just create a heap object and the string points to it instead.
+There is not one record. `fdtable` contain pointers to several objects, so routing them to the reallocated objects isn't an atomic operation.
+
+The kernel solves this problem by allocating a new `fdtable` object every time the "essential objects" are reallocated. The new `fdtable` points to the newly allocated objects.
+
+The `*fdt` field in `files_struct` points to the currently active `fdtable` object, which points to the currently active "essential objects".
+
+Since `*fdt` is a single pointer, updating that is an atomic operation, and in one single operation, the kernel switches to the reallocated objects safely.
 
 ---
 
-Now question how does this apply here. 64 is already a decent number. A normal process doesn't have this much business, so it barely utilizes this. Therefore, this compile-time object ensures no heap overhead for the common case.
 ```c
 files_struct->fdtab.fd = files_struct->fd_array;
 files_struct->fdtab.close_on_exec = files_struct->close_on_exec_init;
 files_struct->fdtab.open_fds = files_struct->open_fds_init;
 ```
-
-When a process does happened to open more than 64 files, we just reallocate the resources on heap and redirect the fields in `fdtab` to them. The exact same idea as with a dentry.
-
----
 
 The second unresolved question is why `close_on_exec_init` and `open_fds_init` are defined as singleton arrays. The answer is very simple, we just have to think in the opposite direction. What worse could happen if they are defined as normal variables?
   - `close_on_exec` and `open_fds` in `struct fdtable` are pointer variables. They store a pointer.
@@ -645,46 +631,16 @@ The second unresolved question is why `close_on_exec_init` and `open_fds_init` a
 
 ---
 
-I hope the indirection makes sense now. However, it doesn't stop here. There is a problem we need to understand and resolve.
-
-In a multi-threaded environment, all the threads belonging to the same process share the same `files_struct`.
-
-When multiple threads share the same `files_struct`, concurrency needs to be managed.
-> *Since I don't understand concurrency yet, I will not pretend I understand this problem.*
-
-The thing is, when multiple threads share the same `files_struct` and continuously access the shared state, we have to be careful while updating it. Otherwise, we might become a victim of a race condition.
-
-That's why, instead of updating the `fdtable` instance inside the `files_struct` with pointers to the reallocated resources, a new `fdtable` is allocated and its pointers are set to the reallocated resources. This way, any thread accessing the current state always sees a complete and valid `fdtable`.
-
-But, who points to this newly allocated `fdtable` now?
-  - `files_struct.fdt` points to the currently active `fdtable`, which always points to the complete resources.
-  - Updating a pointer is an atomic operation, so once `files_struct.fdt` is updated to point to the new `fdtable` instance, it's guaranteed that any thread accessing the current state will see the complete resources.
-
----
-
-I guess this is the first struct we have discussed in this detail. We deserve a summary, so here it is.
-  - `files_struct.fd_array[64]` holds pointers to open file descriptions, i.e. `struct file`.
-  - `close_on_exec_init` and `open_fds_init` are singleton arrays that hold bitmasks. 64 bits, one for each open fd.
-  - `fd_array[64]`, `close_on_exec_init` and `open_fds_init` are compile-time allocated objects provided in the start to prevent heap overhead.
-  - Some members of the embedded `fdtable` struct point to these compile-time objects. The struct itself is pointed to by `files_struct.fdt`, which tracks the currently active `fdtable`.
-  - When the current resources are exhausted, they are reallocated on heap. A new `fdtable` is allocated, its members point to the reallocated resources, and `files_struct.fdt` is updated to point to the new `fdtable`.
-
----
-
 `files_struct.count` counts how many threads are sharing this `files_struct`.
 
 `fdtable.max_fds` tracks the current allocated capacity of the `fd_array`.
 
-POSIX requires that `open()` must always return the lowest unused integer. `files_struct.next_fd` caches the lowest integer where the kernel thinks a free slot is available.
+POSIX requires that `open()` must always return the lowest unused integer. `files_struct.next_fd` caches the lowest integer below which the kernel thinks there is no free slot available.
 > *Performance related stuff. Don't worry about it.*
 
+What happens to the older versions of these resources after they are reallocated on heap?
+  
 ---
-
-What happens to the older versions of these resources after they are reallocated on heap? Nothing. They sit idle, unused.
-
----
-
-Sigh! We have discussed a lot of details. `Inodes`, `dentries`, `files`, `files_struct` and the great `fdtable` indirection. It is realistic to ask how far we are from `/dev/kvm`? I don't know about you, but I am tired. Therefore, this question is necessary so that I can continue this journey faithfully.
 
 We have already explored the structures that store the metadata. The next detail is how the VFS defines operations on these structures.
   - Remember that the VFS defines generic endpoints and a filesystem implementation provides the actual implementation of these endpoints.
