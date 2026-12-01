@@ -21,7 +21,7 @@ Therefore, this writing is an attempt to understand files in Linux so that I can
 
 I prefer long writings, instead of a series of short articles. This is a significant time, energy and attention investment for a reader. Therefore, below are some notes for you so that you can evaluate if this writing is worth your valuable time, energy and attention.
 
-# Notes For The Reader
+# Notes For The Reader {collapsed} {no-read-time}
 
 1. I have used the [*Linux v7.2.12*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/?h=v7.2.12) source tree as the reference for this exploration.
 
@@ -80,19 +80,15 @@ CHANGE THE DEFINITION OF CHARACTER DEVICE FILES TO ACCOMMODATE THE FACT THAT KVM
 > *The "symbol" attribute is visible in `ls -l` as the first thing.*
 > 
 > *"Pipes", and "sockets" aren't relevant to this pursuit, so they are not discussed.*
-> *Block devices are relevant, but they are not required to be understood in detail. So, we explore them as much as the pursuit demands, not in detail.*
-> 
-> *I am aware of the saying "everything is a file", however, we will not explore the why behind it here.*
+> *Block devices are somewhat relevant, so they are explored just enough.*
 
 ---
 
-The list is quite strange, is it? If the list gave you questions you can't articulate yet, it did its job.
+If this list feels strange, it did its job. "*A file is more than just the bytes on disk*".
 
-I am sure we don't have to understand the list to realize that "*a file is more than human-readable or machine-readable bytes*". This realization has costed me a lot of time, energy and attention. All the time, I was trying to understand files from that standpoint.
+Let's begin our exploration from what we already know about files.
 
-Now that we have realized that a file is more than text or binary data, we can start exploring what a file is.
-
-# What is a file?
+# Our Understanding of a File
 
 The laptop market has two major OS options: "***MacOS***" and "***Windows***". Only a few vendors sell laptops with a Linux-based distribution out-of-the-box. But we can change the OS to a Linux-based distribution, like Debian, without changing the hardware. ***This is possible as the hardware and OS are separate entities.***
 
@@ -104,36 +100,34 @@ The kernel provides only a single implementation for most of the components. For
 
 A raw SSD or HDD is just a giant array of numbered blocks. We can read/write them directly only if we can remember which blocks to operate on.
 
-A "***storage filesystem***" is the component that tracks which blocks are free and which blocks are reserved by which file, and organizes them into named files and directories (along with metadata like permissions and timestamps).
+A "***storage filesystem***" is the component that tracks which blocks are free and which blocks are reserved, and organizes them into named files and directories (along with metadata like permissions and timestamps).
 
 There are different approaches to this, which gives rise to different storage filesystems. For example, EXT4, XFS, BTRFS, NTFS, etc. Take a look at this [*Wikipedia*](https://en.wikipedia.org/wiki/Template:File_systems) page.
 
-"***If a storage filesystem organizes the metadata of the data that makes a file (among other things), who puts the data on the storage hardware?***"
-
-Each class of storage hardware has a standard way of operating it. Therefore, it is implemented as standalone software and the storage filesystems simply use it.
-
 ---
+
+A laptop typically comes with an HDD or SSD. We can connect more storage hardware either externally using the USB or Thunderbolt ports, or internally if the motherboard has the required slots.
+
+A storage device is one big array of blocks that can be divided logically into partitions, each of which can be used for a specific purpose. For example, Windows often reserves 110 GB or so for the OS. The rest can be organized into one or more partitions.
+
+Each partition in a storage device is formatted with a storage filesystem, which decides how the blocks in that partition are organized.
+
+Each class of storage hardware has a standard way of operating it. This communication channel is implemented as standalone software and the storage filesystems simply use it.
+
+The software that implements these storage filesystems and the storage hardware communication layer is called a "***driver***".
 
 Just like the software that knows how to communicate with storage hardware needs someone to drive it, i.e. a storage filesystem, that storage filesystem also needs someone to invoke it.
 
-A laptop typically comes with a HDD or SSD. We can connect more storage hardware either externally using the USB or Thunderbolt ports, or internally if the motherboard has the required slots.
-
-This storage hardware is formatted with one or more storage filesystems.
-  - Storage hardware is a one big array of blocks that can be divided logically into smaller sections, each for a distinct purpose. These divisions are called partitions.
-  - For example, Windows often reserves 110 GB or so for the OS. The rest can be organized into one or more partitions.
-  - Each of these partitions is formatted with a storage filesystem, which decides how the blocks in that partition are organized.
-
-The software that implements these storage filesystems and storage hardware communication is called a "***driver***".
-
 ---
 
-So, we have a variety of storage hardware and a variety of storage filesystems. If a component, let's say, a userspace application, wants to read/write a file, it has to determine a few things. Only then would it be able to read/write that file.
+We have a variety of storage hardware and a variety of storage filesystems. If a component, let's say, a userspace application, wants to read/write a file, it has to determine a few things. Only then would it be able to read/write that file.
   1. The storage device the file is on.
-  2. The partition on that device containing the file.
+  2. The partition containing the file.
   3. The storage filesystem the partition is formatted with.
   4. The metadata of that file in that storage filesystem to locate it on the disk.
+  5. The drivers to perform the read/write operations.
 
-A component that simply wants to interact with a file has no business finding out the details. It simply needs a function, called `read`, that reads a file for it. It is the OS kernel's headache to resolve the underlying details.
+An application that simply wants to interact with a file has no business with these details. It simply needs a function, called `read`, that reads a file for it. It is the OS kernel's headache to resolve the underlying details.
 
 But isn't that what we do already? Exactly.
 
@@ -143,11 +137,13 @@ To understand files, we have to understand this.
 
 # Virtual FileSystem (VFS)
 
-As with every abstraction, the VFS provides certain constructs to enable this "unification". One of these constructs is "function placeholders", which represent a general set of operations that are applicable on a file.
+The VFS has certain constructs to enable this "unification". One of these is "function placeholders", which represent a general set of operations that are applicable on a file.
 > *What about the operations that don't fit in the general set?*
 > *It is discussed later.*
 
-These placeholders are intended to be filled by a particular storage filesystem driver. That's how multiple implementations coexist, and a unified interface with standard verbs is provided.
+These placeholders are filled by a driver implementation. Since storage devices are accessed via a storage filesystem, the storage filesystem registers its functions with the VFS.
+
+That's how multiple implementations are hidden behind a unified interface.
 
 These placeholders are defined as function pointers with the following syntax.
 ```c
@@ -156,31 +152,31 @@ return_type (*operation)(args);
 
 Here, `operation` is a pointer to a function that takes `args` as arguments and returns a value of type `return_type`.
 
----
-
-For example, the VFS has a placeholder for the read operation. It is defined as `type (*read)(args)`.
-  - Each storage filesystem driver has a function that calls the appropriate storage hardware driver with the required information to start reading a file.
+For example, the VFS has a placeholder for the read operation.
+  - Each storage filesystem driver has a function that calls the appropriate storage hardware driver with the required information to read a file.
   - This function is registered under the `(*read)(...)` placeholder by that storage filesystem driver. Whenever `read` is called, the control reaches this function.
     ```c
     // Conceptually ....
     read = &fs_specific_read;
     ```
 
-> *The information above isn't merely a simplification, it's how it is implemented. However, there are a few more pieces involved here, which are discussed later.*
+> *While the information above is conceptually accurate, there are a few extra steps in between. How a call from the userspace reaches the intended handler in the kernel space is discussed later.*
 
-Without the VFS, the caller has to figure out everything in order to read a particular file. With the VFS, the search is shifted to the kernel. The caller simply specifies the operation and the kernel figures out how to perform it.
+Without the VFS, the caller has to figure out everything in order to read a file. With the VFS, the search is shifted to the kernel. The caller simply specifies the operation and the kernel figures out how to perform it.
 
 ---
 
-If you look at it closely, a "file" is effectively "a bunch of bytes" on the disk, "***in case of storage devices.***" Since storage devices operate on blocks, reading such a file is essentially reading a set of blocks. "***Does that mean, the storage device has decided what "reading a file" is?***"
+If you look at it closely, a "file" is effectively "a bunch of bytes" on the disk, "***in case of storage devices.***" Since storage devices operate on blocks, reading such a file is essentially reading a set of blocks.
 
-If the answer is yes, "***does that imply our current definition of files is dictated by storage devices?***" Think about it. What else do we consider a file, anyways?
+"***Does that mean, the storage device has decided "what a file is" and what "reading a file" is?***" It seems so.
 
-If the storage hardware defines "what a file is", it is the one that will decide "what reading a file" would be.
+"***Does that imply our current definition of files is dictated by storage devices?***" Well, what else do we consider a file, anyways!
 
-In that case, replacing the storage hardware with something else should also change the definition of "file", thus, "reading a file" as well.
+If it is right, then replacing the storage hardware with something else should also change the definition of "file" and what "reading that file" is!
 
-From this perspective, a "file" is simply an abstract idea and its definition is decided by an implementation, like the storage hardware defines a file as "a sequence of bytes". Similarly, a filesystem is an abstraction to manage files, be it "bytes on the disk", or something else.
+From this perspective, a "file" is simply an abstract idea and an implementation decides its definition. The storage hardware is one such implementation that defines a file as "a sequence of bytes".
+
+Similarly, a filesystem is an abstraction to manage files.
 
 Then what is a file, as an abstract idea?
 
@@ -188,21 +184,25 @@ Then what is a file, as an abstract idea?
 
 In case of text/binary files, we have bytes that reside on a storage device. We have certain drivers that implement operations on these bytes, like read/write. We can have multiple such files on a single storage device.
 
-  - If we consider the storage device a resource, then "bytes on the disk" is a particular entity of that resource.
+  - If we consider the storage device a resource, then "bytes on the disk" is a particular entity of that resource, and there can be multiple such entities.
   - The resource's driver defines a set of operations on these entities.
-  - The resource can keep these entities private to itself, or make them available to others.
-  - If the resource wants others to access its entities, the resource has to register its entities under a filesystem recognized by the VFS layer.
+  - The resource can keep these entities private to itself, or make them available to the rest of the system.
+  - If the resource wants its entities to be available to the rest of the system, it has to register them with a filesystem recognized by the VFS.
   - When a caller, let's say, a userspace application, requests an operation on an entity, the VFS looks up the entity's VFS record and invokes the function registered by the resource for that operation.
 
 ---
 
 Right now, we are assuming that the storage device has only one kind of entity, i.e. "a bunch of bytes on the disk". However, it is not limited to it.
-  - A storage device carries a lot of attributes, each of which requires attention to make the storage device function in the intended way.
-  - Take "power management", for example. A storage device can't operate without power. But does the userspace have any business with this attribute? No.
 
-A complex resource could have a large variety of attributes. Many of these attributes could be about critical components that the userspace has no business with. If the resource is allowed to define only one kind of entity, it is effectively making the entire resource accessible to the userspace.
+A storage device has a lot of attributes, each of which requires equal attention for the storage device to function properly. Take "power management", for example. A storage device can't operate without power, but does the userspace have any business with this attribute? No.
 
-That's the weak point in our model. The resource must be allowed to create multiple kinds of entities that map to different attributes of the resource. Each kind has a set of operations that are applicable to its entities. This allows a resource to make only the selected features available to the userspace.
+A complex resource could have a large variety of attributes, many of which have no business in the userspace. If the resource is allowed to define only one kind of entity, it is effectively making the entire resource available to the userspace. That's the weak point in our model.
+
+The resource must be allowed to create multiple kinds of entities that map to different attributes of the resource.
+  - Each type of entity would have a defined set of operations.
+  - Different types of entities could be registered under different filesystems.
+
+This allows a resource to expose only the selected features.
 
 Now the model becomes:
 ```
@@ -218,15 +218,13 @@ Entities        e1  e2  e3  e4    e1  e2  e3  e4      e1  e2  e3  e4
 VFS Record      v1  v2                v3  v4
 ```
 
-The entities that have a VFS record are by choice made available to the external components, while the entities that don't have a VFS record are by choice retained for that resource alone.
+The entities that have a VFS record are available to the rest of the system through the VFS, while the entities that don't have a VFS record remain private to the kernel.
 
 ---
 
-From this perspective, we have a resource that defines one or more types of entities, each with a set of operations to access and modify them.
+Therefore, we have a resource that defines one or more types of entities, each with a specific set of operations to access and modify them.
 
-If the resource wants its entities to be accessible by other components, it has to register them under a filesystem recognized by the VFS layer.
-  - Different types of entities could be registered under different filesystems.
-  - An entity's representation in the VFS is what a file is.
+If the resource makes its entities accessible to the rest of the system, through the VFS, an entity's representation in the VFS is what a file is.
 
 To open a file, we create a session with the entity's VFS representation.
 
@@ -249,12 +247,12 @@ In all the cases, the file is the VFS record of the entity.
 
 ***Therefore, the virtual filesystem is an accessibility layer connecting entities defined by different resources with callers via a unified interface. The VFS record representing these entities is what a file is.***
 
-That's the crux of "types of files" in Linux.
-
 To summarize, what we perceive as a file has 3 components.
   1. A resource,
   2. an entity of this resource, and
   3. a VFS record of this entity.
+
+That's how we get those weird "types of files".
 
 ---
 
@@ -262,41 +260,29 @@ As with every abstraction, there are tradeoffs.
   - **The "one-size-fits-all" overhead**. The constructs in the VFS are generic, so they naturally include a large number of fields, many of which might not be relevant to all entities. But the penalty has to be paid.
   - **"Interface Mismatch"**. The VFS defines a set of function placeholders for file operations. They are usually the ones that are common to all kinds of files. When a resource has to define operations that don't fit in them, it has to use an `ioctl`, which has its own disadvantages that are discussed later.
 
-It's time to explore the constructs in the VFS that implement these ideas.
+It's time to explore the constructs in the VFS that implement these ideas, after which, we will explore the resource, in depth.
 
 # VFS Constructs
 
-"***Please note that the lifecycle of a filesystem is not relevant to us, so it is not explored.***"
+The structures that implement the aforementioned design don't exist in isolation. Their shape is heavily influenced by one another, which naturally creates a circular dependency and makes grasping them hard.
 
-The following structures in the VFS are relevant to us.
-> *Resource and company will be discussed later.*
-
-| Structures | Files |
-| ---------- | ----- |
-| `inode` | [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12) |
-| `dentry` | [*root/include/linux/dcache.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/dcache.h?h=v7.2.12) |
-| `file_operations` | [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12) |
-| `file` | [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12) |
-| `files_struct` | [*root/include/linux/fdtable.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fdtable.h?h=v7.2.12) |
-
-
-> *Please note that these structures don't exist in isolation. Their shape is heavily influenced by one another, which naturally creates a circular dependency. A lot of these fields won't make full sense right now, and I recommend you not to force it. They'll make sense once we have the full picture.*
+Most of the fields will be clear in this section only, however, some of them require understanding the resource part. Therefore, those fields are revisited in the resources section. For transparency, I have flagged those fields, so I recommend you to be chill about them.
 
 ## An Entity's Representation
 
-***An inode (index node) is an entity's representation under a filesystem in the VFS. It contains everything the OS needs to know about the entity, except its name.***
-> *Why the name is not included is discussed later.*
+***An inode (index node) is an entity's representation under a filesystem in the VFS. It contains everything the OS needs to know about the entity, except its name (the why is discussed later).***
 
-Inodes are local to a filesystem, so the same inode number can exist in multiple filesystems.
+Since entities are registered with a filesystem, inodes are local to a filesystem as well. As a result, the same inode number can exist in multiple filesystems.
 
-An inode is a reference-counted object. As long as there is a reference to it, it will exist. The moment it drops to 0, and there is no session actively using it, the VFS inode is released.
+An inode is a reference-counted object. As long as there is a reference to it, it will exist. The moment it drops to 0, and there is no session actively using it, it is released.
   - If the inode is for a regular or directory file, the associated entity is deleted as well.
   - If the inode is for a symbolic link, only the inode and the associated path string are released. The file it points to remains unaffected.
   - For device files, only the inode is released. The device representation remains unaffected.
-  - Pipes and sockets work differently. They aren't relevant here.
+  - Pipes and sockets work differently and aren't relevant here.
 
-> *All the unknown terms here are discussed in appropriate sections later.*
+> *All the unknown terms are discussed in appropriate sections later.*
 
+---
 
 **Note: Only 15/56 members are relevant to us. The complete struct can be accessed at [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12#n762).**
 ```c
@@ -342,26 +328,24 @@ Below is a description of each field.
 
 | Field | Description |
 | :---- | :---------- |
-| `i_mode`  | Bitmask encoding the file type (e.g. `S_IFCHR` for character devices and `S_IFREG` for regular files) and file access permissions (e.g. `0660`). |
+| `i_mode`  | Bitmask encoding the file type (e.g. `S_IFREG` for regular files) and file access permissions (e.g. `0660`). |
 | `i_uid`   | User ID of the file owner. |
 | `i_gid`   | Group ID of the file. |
 | `i_ino`   | A 64-bit unique identifier (inode number) for this inode in its filesystem. |
-| `i_nlink` | Number of references (hard links) pointing to this inode. |
-| `i_rdev`  | Device number. Only meaningful for character and block device files. Discussed later in the devices section. |
+| `i_nlink` | Number of references (hard links) pointing to this inode. Discussed later. |
+| `i_rdev`  | Device number. Only meaningful for character and block device files. Discussed in the devices section later. |
 | `i_size`  | File size in bytes. For regular files, indicates content length; for device nodes like `/dev/kvm`, it is 0. |
 | `i_atime_sec`, `i_atime_nsec` | Timestamp of the last file access (seconds and nanoseconds). |
 | `i_mtime_sec`, `i_mtime_nsec` | Timestamp of the last file content modification (seconds and nanoseconds). |
 | `i_ctime_sec`, `i_ctime_nsec` | Timestamp of the last inode status/metadata change (seconds and nanoseconds). |
 | `i_fop` | Discussed later in the devices section. |
-| `i_cdev`<br>in the last union | Pointer to `struct cdev`. Cached in the union once the character device is resolved. Discussed later in the devices section. |
-| `i_link`<br>in the last union | Pointer to the target path string when the inode represents a symbolic link. |
+| `i_cdev`<br>in the last union | Pointer to `struct cdev`. Discussed in the devices section later. |
+| `i_link`<br>in the last union | Pointer to the target path string when the inode represents a symbolic link. Discussed later. |
 
 
-For files stored on storage hardware, the storage filesystem needs to manage some metadata about their "bytes", like the actual physical blocks that hold them on the disk.
+For files stored on storage hardware, the storage filesystem needs to manage some metadata about their "bytes", like the actual physical blocks that hold them on the disk. It is stored in a storage-filesystem-specific structure, which is also called an inode, specifically, an "***on-disk inode***".
 
-This kind of information is stored in a storage-filesystem-specific structure, which is also called an inode, specifically, an "***on-disk inode***".
-
-The layout of the VFS inode is generic. It contains fields which aren't relevant to storage filesystems. If it is used as an on-disk inode, it would waste a lot of bytes. Moreover, different storage filesystems do it differently, so the layout of an on-disk inode is dependent on the storage filesystem. That's why on-disk inodes exist.
+The layout of the VFS inode is generic. It contains fields which aren't relevant to storage filesystems. If it is used as an on-disk inode, it would waste a lot of bytes. Moreover, different storage filesystems do it differently, that's why on-disk inodes exist.
 
 On-disk inodes are read from the disk and VFS inodes are generated from them on-demand.
 
@@ -371,7 +355,7 @@ On-disk inodes are read from the disk and VFS inodes are generated from them on-
 
 While an inode maintains the permanent record of an entity in the VFS, a caller can not operate on the entity until a session with its inode is created.
 
-***A*** `struct file` ***object represents an active, open session with an inode in memory. It contains the per-session state needed to interact with the entity.***
+***A*** `struct file` ***object represents an active, open session with an inode. It contains the per-session state needed to interact with the entity.***
 
 **Note: Only 7/19 members are relevant to us. The complete structure can be accessed at [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12#n1255).**
 
@@ -408,7 +392,7 @@ Below is a description of each field.
 
 The data blocks of a regular file consist of bytes, be it text or binary. The data blocks of a directory file contain an array of records mapping human-readable strings to inode numbers.
 
-Reading these directory files from disk every single time we navigate a path would be very slow. Therefore, the kernel caches each entry present in a directory file in RAM using `struct dentry`.
+Reading these directory files from disk every time we navigate a path would be very slow. Therefore, the kernel caches each entry present in a directory file in RAM using `struct dentry`.
 
 ## An Entry In A Directory File
 
@@ -443,7 +427,7 @@ Below is a description of each field.
 | | In `/path/to/a/file`, the `d_name` for the dentry representing `file` would be `"file"`; for `to`, it will be `"to"`. |
 | `d_inode`  | Pointer to the associated `struct inode`. |
 | `d_shortname` | An inline character buffer union. |
-| | If the filename is short enough (like `"kvm"`), the string is stored directly inside this field to avoid heap allocation overhead. Otherwise, it is allocated on heap. `d_name` points to whichever is used. |
+| | If the filename is short enough (like `"kvm"`), the string is stored directly inside this field to avoid a second heap allocation. Otherwise, it is allocated on heap. `d_name` points to whichever is used. |
 | `d_children` | Head of the linked list containing all child dentries for a particular directory file. |
 | | Meaningful only if this dentry is for a directory file. For a leaf node, like `"kvm"` in `/dev/kvm`, this list is empty. |
 
@@ -459,23 +443,21 @@ struct hlist_head {
 };
 ```
 
-So, it is a pointer. But why this indirection? It's not relevant, so I have skipped that.
+So, it is a pointer. But why this indirection? It's not relevant, so I have skipped it.
 
 ## Why an inode lacks a filename?
 
-A filename can be classified as metadata, so it should go into an inode. However, that's not the case.
+A filename can be classified as metadata, so it should go into inode. However, that's not the case.
 
-*I have found two points that I can understand and reason about. However, there can be more as well. Plus, I can't guarantee historical accuracy. So I'd love to know more about them.*
+*I have found two points that I can understand and reason about. However, there can be more as well. Plus, I can't guarantee historical accuracy here. So I'd love to know more about it.*
 
 ### 1. Fixed Size Inodes
 
-A filesystem is not an exotic concept. It dates back to 60s and 70s, almost 50-60 years from today. Check this text written by [Paul Krzyzanowski](https://pk.org/articles/big-ideas-fs.html).
-
-Similarly, the concept of inode is not exotic either. It dates back to 1969 during the creation of the first version of the UNIX operating system.
+The concept of inode is not recent. It dates back to 1969 during the creation of the first version of the UNIX operating system.
 
 Systems these days have generous resources, be it memory or processing, which was not used to be the case historically, at least in the 50s, 60, or 70s, when these concepts were being designed. Therefore, the design had to be efficient.
 
-A filename isn't fixed. It could be renamed to shorter or longer lengths. Since memory was a scarce resource back then, keeping the filename separate from the rest of the metadata keeps the size of an inode fixed and makes the lookup on the disk an `O(1)` operation.
+A filename isn't fixed. It could be renamed to shorter or longer lengths. Since memory was a scarce resource back then, keeping the filename separate from the rest of the metadata keeps the size of an inode fixed and makes on-disk lookup an `O(1)` operation.
 ```c
 byte_off = inode_table_base + (inode_number-1) * sizeof(on_disk_inode);
 ```
@@ -512,20 +494,18 @@ int main(void){
 The `i_nlink` field in an inode stores the count of hard links to it.
   - Creating a hard link adds a reference to an inode. As long as there is at least one hard link, the inode will continue to exist.
   - Deleting a hard link means decrementing `i_nlink`, just like creating one is incrementing it.
-  - When `i_nlink` becomes 0 and there is no active session pointing to the inode, the inode is released, as discussed earlier.
+  - When `i_nlink` drops to 0, and there is no active session pointing to it, the inode is released, as discussed earlier.
 
 ---
 
 Soft links, on the other hand, are mapped to a path, instead of an inode. But how is it possible, as a dentry maps a name to an inode?
 
-A hard link only creates a new dentry, but a soft link creates an inode as well. The name of the soft link maps to this freshly created inode.
-  - Its `i_mode` has the `S_IFLNK` bit set.
-  - The path to the target file is stored in the `i_link` field (the last union).
+A hard link only creates a new dentry, but a soft link creates an inode as well. The name of the soft link maps to this freshly created inode. Its `i_mode` has the `S_IFLNK` bit set and `i_link` (the last union) stores the path to the target file.
 
 ---
 
 "***But why would we want to create multiple names for the same inode?***"
-  - Suppose a file's permanent location is A, but we need to access it from location B as well without copying its content.
+  - Suppose a file's permanent location is A, but we need to access it from location B as well **without copying its content**.
   - All we have to do is to create a hard link to the file's inode at location B. Now, both A and B point to the same inode.
 
 The genius of soft links is used in version switching. It's like creating a permalink for a resource whose destination is not fixed by design.
@@ -540,13 +520,9 @@ When a new session is created, a pointer to its `struct file` instance is cached
 
 This integer is process-local and opaque, so it doesn't reveal the internal kernel state. It is the key for a caller in the userspace to perform operations on the underlying entity.
 
-`struct files_struct` is allocated on heap.
-
 Technically, there is a limit on how many sessions a process can create, which means, we can avoid subsequent heap allocations for the pointer array. But a process rarely opens more than a few sessions simultaneously, which means, most of the capacity will sit idle, thus wasted.
 
-Therefore, the kernel uses a combination of both to strike a balance.
-  - It allocates the initial records during the first heap allocation, i.e. the allocation of `files_struct`.
-  - Subsequent heap allocations are used when the existing slots are exhausted.
+Therefore, the kernel allocates a defined set of slots during the first heap allocation, i.e. the allocation of `files_struct`, while subsequent heap allocations are used only when the existing slots are exhausted.
 
 ---
 
@@ -579,17 +555,17 @@ struct files_struct {
 
 Just like many other structures in the kernel, `files_struct` is also reference-counted, where `count` refers to the number of threads sharing this structure.
 
-POSIX requires that `open()` must always return the lowest unused integer. `next_fd` caches the lowest integer below which the kernel thinks there is no free slot available.
+POSIX requires that `open()` must always return the lowest unused integer. `next_fd` caches the lowest integer below which the kernel thinks no free slot is available.
 
 ---
 
 The initial array of pointers to `struct file` objects is called `fd_array[64]`. It creates a pool of 64 file descriptors.
 
 Similarly, `open_fds_init[1]` is the initial 64-bit bitmap that tracks which indices in the `fd_array` are currently valid.
-  - It is declared as a singleton array, which definitely looks odd. With array decay, it effectively becomes an `unsigned long*` pointer, so why the array declaration? I am not sure why, but I have a hypothesis.
-  - When it is reallocated on heap, we will get a pointer to it. A non-pointer object's memory address can only be extracted with the address-of operator. But a singleton array, thanks to array decay, resolves to the address of the first element, so we get the same semantics.
+  - It is declared as a singleton array, which definitely looks odd.
+  - With array decay, it effectively becomes an `unsigned long*` variable, which means, we don't have to use `&` to get its address.
 
-When `fd_array` and `open_fds_init` are reallocated, there must be pointers in `files_struct` that are updated to point to them instead. `struct fdtable` provides these pointers.
+When the fd array and bitmap are reallocated, there must be pointers in `files_struct` that are updated to point to them instead. `struct fdtable` provides these pointers.
 
 **Note: Only 3/6 members are relevant to us. The complete struct can be accessed at [*root/include/linux/fdtable.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fdtable.h?h=v7.2.12#n24).**
 ```c
@@ -600,7 +576,7 @@ struct fdtable {
 };
 ```
 
-`**fd` and `*open_fds` point to the initial objects, i.e. `fd_array[64]` and `open_fds_init[1]`, respectively.
+`fd` and `open_fds` point to the initial objects, i.e. `fd_array[64]` and `open_fds_init[1]`, respectively, in the start.
 
 When the initial objects are exhausted, and new objects are allocated, the pointers in `fdtable` are updated to point to them.
 
@@ -608,31 +584,24 @@ However, just like the initial objects can be exhausted, so can the reallocated 
 
 ---
 
-As stated previously, all the threads in a multi-threaded process share the same `files_struct`. That means, concurrent access must be managed properly.
+As stated previously, all the threads in a multi-threaded process share the same `files_struct`. That means, it must support concurrent access.
 
-Suppose there are 5 threads accessing the `files_struct`.
-  - One of the threads finally exhausted the existing slots, so new slots are allocated on the heap.
-  - At this very moment, the other 4 threads are still using the older versions of `fd_array` and `open_fds_init`.
-  - We have to update two pointers, i.e. `fdtable.fd` and `fdtable.open_fds`. Therefore, this is not an atomic operation.
-  - Between the first and second update, the other threads are still accessing the existing records, which will lead to a mismatch.
+Suppose there are 5 threads accessing a `files_struct` instance.
 
-The kernel solves this problem by allocating a new `fdtable` object every time the fd_array and open_fd bitmap objects are reallocated. The new `fdtable` points to the newly allocated objects.
+One of the threads finally exhausted the existing slots, so new slots are allocated on the heap.
 
-The `fdt` field in `files_struct` points to the currently active `fdtable` object, which points to the currently active "essential objects". Once the new `fdtable` is ready, `fdt` is updated to it in an atomic operation.
+At this very moment, the other 4 threads are still using the older versions of `fd_array` and `open_fds_init`. We have to update two pointers, i.e. `fdtable.fd` and `fdtable.open_fds`, which is not an atomic operation. Between the first and second update, the other threads are still accessing the existing records, which will lead to a mismatch.
 
----
+The kernel solves this problem by allocating a new `fdtable` object every time the fd array and bitmap are reallocated. The new `fdtable` points to the newly allocated objects.
 
-Therefore, `fdt` in `files_struct` always points to the currently active `fdtable` object. This object points to the currently active `fd_array` and open_fd bitmap, along with the capacity of this `fd_array` in `max_fds`.
+The `fdt` field in `files_struct` points to the currently active `fdtable` object, which points to the currently active fd array and bitmap. Once the new `fdtable` is ready, `fdt` is updated to it in an atomic operation.
 
 Once no thread is still reading the old `fdtable`, the kernel frees the old tables/arrays, while the inline `fd_array` and `open_fds_init` simply sit unused inside `files_struct`.
-> *How the kernel identifies if any thread is still using the old fdtable? That detail is not relevant to us.*
+> *How the kernel identifies if any thread is still using the old fdtable is not relevant to us.*
 
 ---
 
 We have already explored the structures that store the metadata. The next detail is how the VFS defines operations on these structures.
-  - Remember that the VFS defines generic endpoints and a filesystem implementation provides the actual implementation of these endpoints.
-  - How an endpoint is implemented is of no concern to us. But how that endpoint is connected to the generic one is what we need to understand.
-
 
 ## Operations on Entities
 
@@ -644,16 +613,14 @@ First of all, the method discussed here is not exclusive to a resource only. It 
 
 ---
 
-If you are aware of object oriented programming, you would know that we define a class, which would have some members and methods. When an object is created, it has all those members and methods. That's the thing we have to implement, but in C.
+If you are aware of object oriented programming, you would know that we define a class, which would have some members and methods. When an object is created, it has all those members and methods.
 
-Basically, we need `object.method(args)` like semantics in C. That's essentially the whole mechanism.
+That's the thing we have to implement, but in C. Basically, we need `object.method(args)` like semantics in C.
 > *I am sure many of you already understand this, in which case, you can skip this part and jump to the conclusion of this heading.*
 
 Let's implement this ourselves.
 
----
-
-Suppose we have the following struct and operations.
+Suppose we have the following struct and methods.
 ```c
 struct BankAccount {
   uint8_t type;
@@ -690,9 +657,7 @@ myAcc.withdraw(&myAcc, 200);
 
 Right now, we have two function pointers, so 16 bytes per-instance. How about 20 function pointers and 1000 instances? `(20*8)*1000` is `160,000` bytes, or ~156 KiB. The memory required is growing linearly with number of instances.
 
-The functions are defined once, so their addresses are fixed. How about combining these function pointers into one structure and initializing one instance of it on static storage?
-
-Every `struct BankAccount` instance will carry only one pointer, regardless of how many actual function pointers are defined. The overhead per-instance is constant now.
+The functions are defined once, so their addresses are fixed. How about combining these function pointers into one structure and initializing one instance of it on static storage? Every `struct BankAccount` instance will carry only one pointer, regardless of how many actual function pointers are defined. The overhead per-instance is constant now.
 
 ```c
 struct BankAccount;
@@ -726,26 +691,22 @@ Using `const` ensures that the table goes in `.rodata` and becomes immutable at 
 
 The complete implementation can be accessed via this [*GitHub Gist*](https://gist.github.com/aggrawal-ankur/4a6265ba09a93bc78b4eb9c99171a23c).
 
-We have introduced two account types: savings and current and a few more methods. Generally, savings account pay interest on the deposit, but current accounts don't. This makes the implementation of `(*getInterestRate)` different for both account types.
-
 ---
 
-Let's connect this with the VFS.
-
-The VFS provides several templates. Our primary focus needs to be on `struct file_operations`.
+The VFS provides several `operations` templates. Our focus needs to be on `struct file_operations`.
 
 A resource creates one instance for each type of entity it wants to expose and populates the relevant function pointers; the rest are automatically `NULL`, as it is initialized on static storage.
 
-When an entity of that type is created, a pointer to the relevant `file_operations` instance is stored in its inode
+When an entity of that type is created, a pointer to the relevant `file_operations` instance is stored in its inode.
 > *This is largely true, but involves a detail which we will discuss in the devices section.*
 
 When a session is opened with an inode, the `file_operations` field of the inode is copied into the `file_operations` field of the `struct file` instance.
 
 ---
 
-Earlier I have mentioned that the `(*read)` placeholder in the VFS (i.e. `file_operations`) is not what the userspace `read()` resolves to.
+Earlier I mentioned that the `(*read)` placeholder in the VFS (i.e. `file_operations`) is not what the userspace `read()` resolves to.
 
-This is the last detail we need to explore, before we can start exploring the resource side.
+This is the last detail we will explore, before starting the resource side.
 
 ## The SYSCALL Indirection
 
@@ -772,7 +733,7 @@ SYSCALL_DEFINEx(
 )
 ```
 
-The userspace `read()` invocation, after the syscall transition, calls `ksys_read()`, which calls `vfs_read()`, which calls the function referred to by `file->f_op->read()` or invokes `new_sync_read()`, both resolves to the driver-specific implementation.
+The userspace `read()` invocation, after the syscall transition, calls `ksys_read()`, which calls `vfs_read()`, which calls the function referred to by `file->f_op->read()` or invokes `new_sync_read()`, both of which resolve to the driver-specific implementation.
 
 ---
 
