@@ -1128,10 +1128,12 @@ const giscusThemes = import.meta.env.PROD
 
         if (siblings.length === 0) return;
 
+        const defaultCollapsed = h.dataset.defaultCollapsed === "true";
+
         // Create collapsible wrapper
         const wrapper = document.createElement("div");
         wrapper.className = "heading-content";
-        wrapper.setAttribute("data-collapsed", "false");
+        wrapper.setAttribute("data-collapsed", defaultCollapsed ? "true" : "false");
 
         const inner = document.createElement("div");
         inner.className = "heading-content-inner";
@@ -1145,7 +1147,7 @@ const giscusThemes = import.meta.env.PROD
         collapseBtn.type = "button";
         collapseBtn.className = "heading-collapse-btn";
         collapseBtn.setAttribute("aria-label", `Toggle ${h.textContent ?? "section"}`);
-        collapseBtn.setAttribute("aria-expanded", "true");
+        collapseBtn.setAttribute("aria-expanded", defaultCollapsed ? "false" : "true");
         collapseBtn.innerHTML = `
           <svg class="chevron-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M4 6l4 4 4-4"/>

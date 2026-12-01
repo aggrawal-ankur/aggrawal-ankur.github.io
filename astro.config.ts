@@ -16,6 +16,7 @@ import remarkDirective from "remark-directive";
 import remarkMath from "remark-math";
 import { rehypeBasePath } from "./src/plugins/rehype-base-path";
 import { remarkAdmonitions } from "./src/plugins/remark-admonitions";
+import { remarkCollapsedHeadings } from "./src/plugins/remark-collapsed-headings";
 import { remarkReadingTime } from "./src/plugins/remark-reading-time";
 
 import rehypeExternalLinks from "rehype-external-links";
@@ -106,7 +107,7 @@ export default defineConfig({
 					},
 				],
 			],
-			remarkPlugins: [remarkReadingTime, remarkDirective, remarkAdmonitions, remarkMath],
+			remarkPlugins: [remarkReadingTime, remarkCollapsedHeadings, remarkDirective, remarkAdmonitions, remarkMath],
 			remarkRehype: {
 				footnoteLabelProperties: {
 					className: [""],
