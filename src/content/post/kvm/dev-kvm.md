@@ -743,90 +743,59 @@ It's time to explore the resource that creates these entities and operation tabl
 
 # The Resource Behind a File
 
-If you remember the types of files, some of them have the term "device" in them, like "a block device file". This is confusing to me. Is it a "device", a "file", or both, or something else entirely?
+So far, we have explored storage hardware as the resource and regular files as one type of entity that it has. What else could be a resource?
 
-"***Can a device be exposed as a file? If that's possible, it explains what a 'device file' is!***"
-  - We have understood the VFS as a contract, and if a thing could be modeled into that contract, it could be exposed as a file in the userspace.
-  - Therefore, it is not about "whether we can", but "why do we need to do so!"
+The resource could be broadly classified into three categories: '***physical***', '***silicon***', and '***virtual***'.
 
----
+  1. Storage hardware, or a keyboard-mouse pair, is a physical resource.
+  2. A capability in the CPU Silicon, like virtualization in x86 processors, is a silicon resource.
+  3. A software construct running entirely in the kernel space, is a virtual resource.
 
-Let's take the example of an NVMe SSD and understand this.
-  - We have a PCIe slot on the motherboard. This is where the NVMe SSD attaches itself.
-  - The SSD needs to be discovered, so a driver is required for that.
-  - There will be some state associated with the SSD, so a software representation of the SSD is required.
-  - We need the driver that knows how to communicate with an NVMe SSD.
-  - The driver may or may not be in the memory already. If it is not already, it has to be loaded dynamically, so we need a mechanism for that.
-  - After the driver is located, the in-memory representation of the device must be linked with it so that the driver code could be accessed.
-
-A modern computer has a lot of devices, both in soldered and peripheral form. We must replicate this setup for all the devices that could possibly be connected to a computer.
-  - Different devices connect with the motherboard differently, so different drivers are required to discover and manage them.
-  - A device like an SSD could be accessed by multiple entities simultaneously, and without proper management (concurrency control), they would corrupt each other's state.
+There is one thing that is common in all of them. They are all devices.
 
 ---
 
-These are some of the things that need to be done, but they already read like a long list. Implementing them is another challenge.
+Normally a "device" is associated with physical hardware, something that can be touched, like a mouse, or a keyboard. However, the concept of "device" is much broader, just like files are more than "bytes on a disk".
 
-Clearly, it is all critical work, so naturally it is the kernel that does it, which implies that the code that touches these devices is in the kernel space. But that code has no value if the userspace can't access it, as it is the userspace that uses these devices to do something, the kernel only does it on its behalf.
+Just like the resource and entity could be anything, but the "file" is fixed to the entity's representation in the VFS, the resource could be anything as well, and its representation in the device model is what a "device" is.
 
-Therefore, we need a layer that exposes these critical kernel functionalities to the userspace in a controlled manner. What is that layer? ***The VFS***.
-
-All we have to do is to create an inode, link it with the device and open an instance of that inode. We get immediate access to the device in userspace.
-
-This answers why there are "block device file", or "character device file". These are devices that are exposed as files in the userspace.
+That's why I understand devices as an in-memory representation of a "***resource***".
 
 ---
 
-It is noticeable that managing a device is a complicated process. Therefore, the kernel has a dedicated subsystem for it, called "***The Device Model***".
+As discussed earlier, a resource could be complex enough to have lots of attributes, many of which might have no business with the userspace. That's why the resource is allowed to create multiple entities, each for a set of attributes.
 
-It is obvious to think that we have to explore the "device model" to understand "devices", but there is a catch. Let's see what that is.
+When these entities are organized under a pseudo-filesystem, called `devtmpfs`, the inode that we get represents what we call a "***device file***".
+> *`devtmpfs` is discussed later.*
 
-# What is a device?
+Unlike regular files, where a single entity type ("bytes on a disk") spawns thousands of files, an exposed device attribute (entity type) usually has just one entity and one inode in `devtmpfs`.
 
-Normally a "device" is associated with physical hardware, something that can be touched, like a mouse, or a keyboard. However, the concept of "device" is much broader, just like files are more than bytes on a disk.
-
-Therefore, I understand devices as an in-memory representation of a "***resource***". The resource could be '***physical***', '***silicon***', or '***virtual***'.
-
-  1. There are devices which are backed by a real hardware plugged into an external slot, or soldered directly on the motherboard. For example, an NVMe SSD, or a keyboard-mouse pair.
-
-  2. There are devices which are backed by a CPU silicon capability (hardware circuits and microcode built directly into the processor die). For example, the virtualization capability in x86 processors.
-
-  3. There are devices which are backed purely by a software abstraction running entirely in the kernel space (either built into the core kernel binary, or loaded as a kernel module), with no hardware in any form. For example, `/dev/null`, or `/dev/zero`.
-
-If you remember, we have used the term "resource" to describe one of the components of a file, i.e. the component that backs a file. A device could be considered one such resource that backs a file.
-
-For example, regular files, directories and symlinks are backed by a filesystem abstraction. That abstraction could be implemented as a device underneath. Some of these devices are exposed as distinct files in the userspace, while others are not. Access to them is resolved internally.
+For example, the CPU's virtualization capability is exposed as a single `/dev/kvm` node, and every hypervisor opens a session with that same inode.
 
 ---
 
-I started exploring the device model from physical devices, in hope that I will steadily build enough (not complete, obviously, it is HUGE) understanding of the device model to understand `/dev/kvm`. But I was wrong.
+It is obvious to think that we have to explore the "device model" to understand "devices", but just like the VFS is a deep trench, so is the device model.
 
-Physical devices are very complicated for reasons which weren't obvious until I explored them. It is a deep trench, and unless understanding them is the primary motivation, I don't think it is fruitful to explore them.
+Since virtualization is a capability of the processor, we only need to explore the parts in the device model that are relevant to silicon capability devices.
 
-Silicon capability devices and pseudo devices, on the other hand, are much simpler than physical devices. Since virtualization is a capability of the processor, it is also managed as a silicon capability device. Therefore, we will explore only this part of the device model (in the required detailing).
+Let's begin our journey in the device model.
 
-Honestly, knowing that `/dev/kvm` is a silicon capability device doesn't require much to know, so why did I not skipped physical devices earlier?
+# The Representation of a Resource
 
-Since it is an exploration, I don't know what needs to be explored and what can be skipped safely. It's hard for me to trust anything. I get FOMO, and the only way it can be resolved is by finding out myself, and that's what I did.
+In my observation, the device representation is divided into three layers: the core, the specifics, and the userspace interface.
 
-Anyways, let's explore devices now.
-
-# The Software Representation of a Device
-
-In my observation, the software representation of a device is divided into three layers: the core, the specifics, and the userspace interface.
-
-However, there are some nuances to this division, and we will explore them properly.
+However, there are some nuances to this division, and we will explore them appropriately.
 
 ## The Core Attributes
 
-There are certain attributes that are common to majority of the devices. They are represented by `struct device`, defined in [*root/include/linux/device.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/device.h?h=v7.2.12#n702).
+There are certain attributes that are common to majority of the devices. They are represented by `struct device`.
 
-This struct has 46 members, but only 3 are relevant to us.
+**Note: Only 3/46 members are relevant to us. The complete struct can be accessed at [*root/include/linux/device.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/device.h?h=v7.2.12#n702).**
 ```c
 struct device {
-  void  *driver_data;
-  dev_t  devt;
-  void (*release)(struct device *dev);
+  void   *driver_data;
+  dev_t   devt;
+  void  (*release)(struct device *dev);
 };
 ```
 
@@ -834,82 +803,67 @@ Below is a description of these fields.
 
 | Field | Description |
 | ----- | ----------- |
-| `driver_data` | Pointer to the private scratchpad for the driver bounded to this device. |
-| `devt`  | The device number (Major and Minor numbers). |
-| `(*release)` | Destructor callback executed when the device's reference count drops to zero to free memory. |
+| `driver_data` | Pointer to the private scratchpad for the driver bound to this device. |
+| `devt`  | The device number (Major and Minor numbers). Discussed later. |
+| `(*release)` | Destructor callback executed when the device's reference count drops to zero. |
 
 
-This structure was supposed to represent the common attributes of a device, but only 3 attributes are relevant to us? What kind of core attributes these even are?
+This structure was supposed to represent the common attributes of a device, but only 3 attributes are relevant to us? What kind of core attributes they are even!
 
-As mentioned, these fields are common to majority of the devices, not "ALL" the devices. There are many silicon capability devices that use these fields; the device for KVM also uses more than these 3 fields. However, the other fields aren't relevant to this discussion. They will only add noise.
+As mentioned, these fields are common to majority of the devices, not "ALL" the devices. There are many silicon capability devices that use these fields; the device for KVM also uses more than these 3 fields. However, the other fields aren't relevant to this discussion, which is why they are omitted.
 
-Pseudo devices, on the other hand, don't use most of the fields in `struct device`. IOMMU, DMA, power management and bus related stuff, which constitute most of the `struct device`, is irrelevant to pseudo devices. However, the generic fields are still required.
+Pseudo devices, on the other hand, don't use most of the fields. IOMMU, DMA, power management and bus related stuff, which constitute most of the `struct device`, is irrelevant to pseudo devices. However, the generic fields are still required.
 
-Therefore, it won't be incorrect to say that `struct device` primarily represents the core attributes of a piece of hardware. For rest of the things that want to be exposed as a "device", it is the tax that you have to pay.
-
-That's the first nuance in the 3-layered representation of devices.
+Therefore, it might not be incorrect to say that `struct device` primarily represents the core attributes of a hardware resource. For the rest, it is the tax that you have to pay to be exposed as a device.
 
 ## The Specifics
 
-A device has attributes of its own. These attributes, combined with the core attributes, completes a device's representation in memory. This is achieved by creating a specialized structure that embeds a `struct device` alongside device-specific attributes.
+A device has attributes of its own. These attributes, combined with the core attributes, complete a device's representation in memory. This is achieved by creating a specialized structure that embeds a `struct device` alongside device-specific attributes.
 
-A device can have a wide range of attributes. While it is possible to manage the entire set with a single device-specific structure, it might not be the best way to do it. For example, physical devices need power to run, but does the userspace has anything to do with power management? No.
+As discussed, a device can have a wide range of attributes, and they can be organized into multiple structures. All of these structures together represent the whole device.
 
-Therefore, not all the attributes of a device are required to be exposed to the userspace. If there was a single device-specific struct, all the attributes will be exposed by default.
+A device-specific structure can include the core device attributes in two ways.
 
-That's why, when a device has multiple attributes, the driver can split their representation across multiple structures. This allows the driver to choose which features to expose to the userspace and how.
+  1. "***Composition by value***", where a `struct device` instance is embedded.
 
-All of these structures combined together represent the complete device, but the userspace doesn't require to access the complete device in order to request an operation.
+  2. "***Composition by reference***", where a pointer to an existing `struct device` instance is embedded.
 
-For example, an NVMe SSD is connected on a PCIe bus, so it is represented by a `struct pci_dev` instance, but it also has a `struct nvme_dev` instance representing the NVMe specific attributes (and it might not be limited to these structs).
-
----
-
-A device-specific structure can embed the core device attributes in two ways.
-
-  1. A device-specific structure can embed a `struct device` instance directly. This is ***composition by value***.
-
-  2. A device-specific structure can embed a pointer to the core device attributes, i.e. `struct device*`. This is ***composition by reference***.
-
-A driver uses both of these mechanisms, and the reason is quite simple. The physical device is a single entity therefore, the count of the core attributes is single as well. Representing the remaining attributes with multiple structures doesn't imply we have to allocate the core attributes again.
+Both mechanisms are used, and the reason is quite simple. The physical device is a single entity; therefore, the count of the core attributes is single as well. Representing the remaining attributes with multiple structures doesn't imply we have to allocate the core attributes again.
 
 That's why the core attributes are allocated once in one device-specific structure, and the remaining device-specific structures just refer to it.
 
-For example, `struct pci_dev` embeds `struct device` by value, while `struct nvme_dev` embeds a pointer to this structure, i.e. `struct device*`.
+We don't have to worry about this, as the VMX capabilities are represented by a single device-specific structure, called `struct miscdevice`, which embeds a pointer to a `struct device` instance. We will discuss it later.
 
 ---
 
-This can get very complicated, but we don't have to worry about it, as the VMX capabilities of the processor are represented by a single device-specific structure, called `struct miscdevice`, which embeds a `struct device` instance directly.
+***Throughout this text, we will use the term "device" synonymously with an entity.***
 
-## Exporting a device to the userspace
+## Exporting a Device to Userspace
 
-We want to expose a device-specific structure to the userspace. How we can do it? Using the VFS. How exactly?
-
-We need an inode to represent the device in the VFS. Because inodes are specific to a filesystem, we need a filesystem specifically for this purpose.
-
-`devtmpfs` is a pseudo (RAM-only) filesystem that is designed to create and manage the VFS specific state for a device. It is mounted at the `/dev` directory.
-> *We do not need to understand what mounting a fs means.*
+`devtmpfs` is a pseudo (RAM-only) filesystem, designed to create and manage the VFS specific state for a device. It is mounted at the `/dev` directory.
+> *We do not need to understand what mounting a filesystem means.*
+> 
 > *Just remember that the dentries and inodes associated with all the devices that are exported to the userspace are present in the `/dev` directory file.*
 
 The inode for a device can be created in two ways.
-  1. When a physical device is detected and the in-memory representation of the device is created, inode creation is triggered. `devtmpfs` creates an inode and a dentry in `/dev`.
-  2. For silicon capability devices and pseudo devices, the associated driver may or may not be loaded in memory already. During boot, the system creates inodes and dentries for these devices in `/dev`. When a program opens these files, the kernel loads the associated driver in memory, if it is not present already.
+  1. When a physical device is detected and the in-memory representation of the device is created, inode and dentry creation is triggered.
+  2. For silicon capability devices and pseudo devices, the associated driver may or may not be loaded in memory already. During boot, the system creates inodes and dentries for these devices. When a process opens these files, the kernel loads the associated driver in memory, if it is not present already.
 
 When a physical device is removed from the system, the in-memory representation of the device is also removed. This triggers the removal of the inode and dentry from `/dev`.
-  - If a process currently has the file open, the entry is unlinked from `/dev`, but the in-memory inode remains in RAM until `close(fd)` is called.
+  - If a process currently has the file open, the dentry is unlinked from `/dev`, but the inode remains until `close(fd)` is called.
   - The driver is marked detached, and any future operation on the open descriptor will fail with `-ENODEV`.
 
 ---
 
-Now we have the VFS inode for a device. How is this inode connected with the actual device?
+That's the entire representation of a resource (device) in the Linux kernel. The next thing to explore is how this inode is connected with the actual device.
 
-### The Inode to Device Connection
+# The Inode to Device Connection
 
 "***If we were supposed to design this, how would we connect an inode with a device-specific representation?***" The answer is simple. We need a pointer to the device-specific representation.
 
 There are so many device-specific representations, which one the inode should point to?
 
-If we keep a `void*` pointer, the VFS inode layout will be bloat-free and only 8-bytes (on 64-bit systems) of memore is required. The catch is, we have to store device type information to identify which device this pointer is for.
+If we keep a `void*` pointer, the VFS inode layout will be bloat-free and only 8-bytes (on 64-bit systems) of memory is required. The catch is, we have to store device type information to identify which device this pointer is for.
 
 If we keep separate pointers to all the device-specific structures, it will waste a lot of memory, as only one of them is active in an inode. If we use a union of pointers, it will only take 8 bytes on 64-bit systems, but we have to store the device type information to know which device this pointer is for.
 
