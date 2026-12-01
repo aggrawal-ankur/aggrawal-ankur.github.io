@@ -8,6 +8,20 @@ interface Props {
 const { headings } = Astro.props;
 const tocHeadings = headings.filter((h) => h.depth >= 1 && h.depth <= 3);
 const minDepth = tocHeadings.length > 0 ? Math.min(...tocHeadings.map((h) => h.depth)) : 1;
+
+interface TocGroup {
+  parent: MarkdownHeading;
+  children: MarkdownHeading[];
+}
+
+const groups: TocGroup[] = [];
+for (const h of tocHeadings) {
+  if (h.depth === minDepth || groups.length === 0) {
+    groups.push({ parent: h, children: [] });
+  } else {
+    groups[groups.length - 1]!.children.push(h);
+  }
+}
 ---
 
 {
@@ -41,11 +55,24 @@ const minDepth = tocHeadings.length > 0 ? Math.min(...tocHeadings.map((h) => h.d
         <nav class="toc-nav">
           <div class="toc-title">On this page</div>
           <ul class="toc-list">
-            {tocHeadings.map((heading) => (
-              <li class="toc-item" data-depth={heading.depth - minDepth}>
-                <a class="toc-link" href={`#${heading.slug}`} data-toc-slug={heading.slug}>
-                  {heading.text}
+            {groups.map((group) => (
+              <li class="toc-group" data-expanded="false">
+                <a class="toc-link" href={`#${group.parent.slug}`} data-toc-slug={group.parent.slug}>
+                  {group.parent.text}
                 </a>
+                {group.children.length > 0 && (
+                  <div class="toc-sublist-wrap">
+                    <ul class="toc-sublist">
+                      {group.children.map((child) => (
+                        <li class="toc-item" data-depth={child.depth - minDepth}>
+                          <a class="toc-link" href={`#${child.slug}`} data-toc-slug={child.slug}>
+                            {child.text}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </li>
             ))}
           </ul>
@@ -179,8 +206,29 @@ const minDepth = tocHeadings.length > 0 ? Math.min(...tocHeadings.map((h) => h.d
     border-left: 1px solid var(--hairline);
   }
 
+  .toc-group,
   .toc-item {
     margin: 0;
+  }
+
+  .toc-sublist-wrap {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition: grid-template-rows 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
+  }
+
+  .toc-sublist {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .toc-group[data-expanded="true"] > .toc-sublist-wrap {
+    grid-template-rows: 1fr;
+    opacity: 1;
   }
 
   .toc-link {
@@ -267,6 +315,11 @@ const minDepth = tocHeadings.length > 0 ? Math.min(...tocHeadings.map((h) => h.d
       });
 
       if (activeLink && sidebar) {
+        const activeGroup = (activeLink as HTMLAnchorElement).closest(".toc-group");
+        sidebar.querySelectorAll<HTMLElement>(".toc-group").forEach((group) => {
+          group.setAttribute("data-expanded", group === activeGroup ? "true" : "false");
+        });
+
         const sidebarRect = sidebar.getBoundingClientRect();
         const linkRect = (activeLink as HTMLAnchorElement).getBoundingClientRect();
         const pad = 40;
