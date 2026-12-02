@@ -836,7 +836,7 @@ We don't have to worry about this, as the VMX capabilities are represented by a 
 
 ---
 
-***Throughout this text, we will use the term "device" synonymously with an entity.***
+***Throughout this text, we will use the term "device" synonymously with an entity, which represents a set of attributes that the resource's driver is exposing as one single device.***
 
 ## Exporting a Device to Userspace
 
@@ -859,112 +859,75 @@ That's the entire representation of a resource (device) in the Linux kernel. The
 
 # The Inode to Device Connection
 
-"***If we were supposed to design this, how would we connect an inode with a device-specific representation?***" The answer is simple. We need a pointer to the device-specific representation.
+To connect an inode with its device, we need a pointer to the device struct. However, there is a problem.
 
-There are so many device-specific representations, which one the inode should point to?
+## The Problem
 
-If we keep a `void*` pointer, the VFS inode layout will be bloat-free and only 8-bytes (on 64-bit systems) of memory is required. The catch is, we have to store device type information to identify which device this pointer is for.
+The inode/dentry creation logic for physical devices is different from silicon devices and pseudo devices.
 
-If we keep separate pointers to all the device-specific structures, it will waste a lot of memory, as only one of them is active in an inode. If we use a union of pointers, it will only take 8 bytes on 64-bit systems, but we have to store the device type information to know which device this pointer is for.
+The inode/dentry creation is the last step for physical devices. By this time, the device is already detected, its driver is loaded (if not already) and the device representation is created.
 
-Either way, the VFS inode layout is cooked. It will be no longer generic. Adding a new device, or removing an existing one means updating the VFS inode layout, which means compiling the kernel again.
+Because the device exist already, the inode can be given a pointer to it. When the physical device is removed, its device representations and the inodes/dentries are gracefully removed as well.
 
-How about pointing to the core device struct instead? We need only one pointer, and its type-information is known at compile-time, so no extra variable for device type information is required.
-  - `struct device` is shared by all the device-specific structures for a physical device. How we are supposed to obtain the device-specific struct from this?
-  - The device-specific structs embed this core struct in two different ways. Even if we take the union of pointers approach, storing both `struct device*` and `struct device**`, we need to know which one is active and behave accordingly.
+Silicon capability devices and pseudo devices are different because their inode/dentry could be created without the actual device representation as well.
 
----
+Moreover, if these devices are not in use, their drivers could be unloaded, which deletes the device representation, but the inodes/dentries persist.
 
-Can you notice a similarity in all of these approaches (except that all of them failed)? They are trying to put a pointer to the device representation directly into the VFS inode. Is that the root of all problems?
-
-We have already tried putting a direct pointer to the device into the VFS inode and we have only tasted defeat here. Let's try something else. And what exactly? We'll figure that out.
-
-First of all, what is the problem? "***We have to connect the VFS inode with the device it is for.***" Let's start by finding the requirements that the solution must satisfy.
-
-  1. It should be standalone and decoupled from the VFS entirely.
-  2. The VFS inode should remain generic. It should not have any device specific fields or device type information.
-  3. It must be able to accommodate new device types without requiring any modification.
-
-Basically, what we are looking at is a generic way to find the intended in-memory representation for a device. It's like a middleman.
-  - If a device wants to be discoverable in userspace, it must register itself with this middleman.
-  - If the VFS inode needs to identify the device it is for, it asks the middleman.
-
-It is clear that the middleman has to maintain some kind of registry.
-  - When a device registers itself with the middleman, the middleman provides a token of some kind to it. This token uniquely identifies a particular device representation in the system.
-  - The VFS inode should also have this token. The VFS inode invokes the middleman with this token and the middleman returns a pointer to the intended device representation. For this to work, the VFS inode must be provided this token somehow.
-  - Also, the token must be opaque to the VFS inode. A hard requirement. We don't want any device specific drama.
-
-If you think about it closely, you will find that something like this has already been discussed here.
-  - A process can open multiple files and the kernel simply returns a file descriptor to it.
-  - Does that fd reveal anything about the kernel state? No. It's a completely useless thing for the userspace process. Only the kernel knows what to do with it.
-
-This should theoretically solve the problem. However, we've still got two problems to solve.
-  1. How the VFS inode will get this token.
-  2. Using the middleman for every file operation is sure to affect the performance.
-
-Let's think about them.
-
-We can provide the token at the time of inode creation? Yeah, we have to ensure that the device representation already exist in-memory. Only then the token will exist in the first place. We can consider this solved.
-
-We can cache the device pointer in the VFS inode? But that suffers from the same problem. What we need is a general device representation that leads us to the specific device representation. It seems like a deadlock to me, but if this idea has merit, we will figure out something.
+That's the problem, in brief. Below are the details.
 
 ---
 
-The centerpiece of this approach is the token. What does that look like? It could be a simple integer, just like an fd. Every device that registers with the middleman gets one.
+Hardware devices fall in two categories:
+  1. soldered or internally attached to the motherboard, and 
+  2. external peripherals.
 
-The middleman then saves a pointer to the device representation in a data structure indexed by this token, just like an fd. But the problem remains the same. There is no one single composite device representation structure.
+Soldered devices are already known to the kernel. These devices are critical for the functioning of the system, so their existence is paramount, whether they have any business with userspace or not.
 
-How about the middleman defining a generic struct? Every device that registers itself with the middleman gets one. The middleman can maintain an array of these structures. But again, the question remains the same. How it will lead us to the exact device representation?
+Externally connected physical devices are transient. As long as they exist, they are managed. The moment they are removed, their existence terminates. So there is no point in managing state about something that no longer exists.
 
-It is clear that even the middleman generic struct can't hold a device pointer, for very obvious reasons. We have to find something else.
+Silicon and pseudo devices are different. They aren't critical like soldered physical devices.
 
-At this point, this device pointer is causing way too much trouble for us, so it is the time to ask the nuclear question. Is the VFS inode, or the generic middleman struct, supposed to hold a pointer to the composite device representation in the first place? At this point, every single idea leads to the same deadlock.
+  - Modern x86 processors support virtualization, but what if it is disabled in the BIOS? Despite the feature existing in the hardware, it is simply not being used.
 
-Let's change our perspective once again. What knowledge do we have for now?
-  - We have a core device struct that represents features that are common to all devices.
-  - We have composite device structures that represent an entire device function.
-  - The driver for these composite devices creates and manages them.
-  - There are multiple drivers in the kernel, each managing different device compositions.
+  - Moreover, a device might be available, but its use is not as universal as a soldered device. It might have one-off uses and then it is never used again in a long time.
 
-When we say that the device will register with the middleman, who will actually initiate this registration? The device itself is just a struct. It isn't code. Only the driver that has created it can do that.
+Managing these devices EFFICIENTLY is where the complication starts to exist.
 
-As discussed, a driver can create multiple composite device structures for different features of an actual device. Since the driver has created them, the driver has full knowledge of them: the composite device structures themselves, and all of their instances.
+  - If the driver for all the pseudo and silicon devices remain loaded in memory, with active device representations, they will consume a considerable amount of memory, while sitting idle.
 
-The driver already maintains these lists. Since these lists are per-driver, not a flat list of all the devices in the entire system, that can significantly reduce the lookup cost only if we can design the system such that our device search starts from the driver, not the device. Traversing a mega list of hundreds and thousands of devices v/s traversing a list of few tens of devices definitely makes the difference.
+  - To prevent this wastage, the kernel allows unloading idle drivers. Consequently, the device representation is deleted. However, the inode/dentry persist. Otherwise, how the device would be accessed again!
 
-So the driver will assign a number to each device that needs to be exported to the userspace. Even better, the programmer already knows which composite device templates are supposed to be exported to the userspace. How about reserving a field that stores this number? The driver can simply access it directly.
-
-So every device has a number local to its driver. Now the driver has to register these devices with the middleman. Earlier we have decided that the middleman assigns a token to each device. However, since the driver maintains the list of devices now, the driver has already assigned a number to them. So, instead of the devices, it is the driver that the middleman assigns a token to.
-
-The flow would be like this:
-  1. The VFS inode provides a number to the middleman.
-  2. The middleman looks up the driver corresponding to this number.
-  3. Now the driver looks up the exact device in the list. But wait.
-
-But how the driver will know which device to look? The VFS inode has to contain both the driver number and the device number. That is not a problem.
-
-The solution already seems complete, except the middleman struct. Where does that fit? Let's talk about it.
-
-There are two ways to allocate it.
-  1. On heap, through the kernel's memory allocator.
-  2. As a part of the composite device struct.
-
-Both are used in the kernel, depending on the situation.
-
-If you remember, the composite device structure needs to have a field to store its token. This token has nothing to do with the device state. Instead, it is only important for the userspace. What else is required by a composite device that has meaning primarily for the userspace?
-  - Think about it. What does the userspace actually access in a device?
-  - The entrypoints defined to export to the userspace, i.e. the `file_operations` table.
-
-While this table is a part of the composite device struct only, it doesn't represent the device's internal state. It is there for the userspace. So, how about we include this information in the middleman struct? But then the middleman struct becomes a struct that represents the exported state of a device? Exactly. That's what we need. The userspace has no reason to access the internal device state. It only needs the file operations table and a way to identify it. That's what the middleman struct is about. Embedding this struct directly into the composite device struct means no heap allocation and the export representation remains accessible in the composite struct only. Accessing the composite struct is just a `container_of()` operation for the driver. The driver will have no issues identifying the device to operate on. We will talk about this later.
-
-Now let's talk about the VFS inode. It represents an object in the filesystem. In this case, the file is just a representation. But it is still a file. So, the VFS inode will have the `driver_number`, the `device_number`, and the `middleman_struct` pointer. Wait, we haven't decided if it will store this pointer or not. But since we are embedding the middleman struct into the composite struct, we have the middleman struct. We have the driver number. We have the device number. And this `open()` operation will also be invoked with the VFS inode. So, the `open()` operation can easily access the composite struct (through `container_of()`) and get the `file_operations` table. But how will the VFS inode know which driver has created this device? We will need to store the `driver_number` in the VFS inode.
+The kernel takes this idea one step further by allowing to create an inode/dentry for pseudo and silicon devices during boot without the device representation and the driver. The driver is loaded and the device is created only when the first session is created with the inode.
 
 ---
 
-If you notice, the middleman struct is nothing but a stable anchor inside the composite device struct, the exact thing we were tirelessly searching but couldn't find.
-> *If you still can not wrap your head around the fact that why `struct device` could be that, I recommend you to hold on to it.*
+Therefore, we need a mechanism to search the driver, then load it, which will create the device, and then we will be able to return a pointer to it.
 
-This is the solution that the Linux kernel actually implements. Let's discuss the details.
+Let's work on the solution.
+
+## The Solution
+
+If you notice, the search has two levels. First we have to identify the driver, then the device.
+
+That implies, both the driver and the device need a separate unique identifier. Both of these identifiers must be given to the inode.
+
+But an inode/dentry can be created without the driver or the device, so how we are supposed to communicate to the driver to get the same identifier and create the device with the same identifier?
+
+The only way this is possible is if the tokens are fixed always, at least for these devices whose inode/dentry is created without their driver. Like, for device X, the token pair is fixed to (A, B), no matter where it appears in memory or when.
+
+After this, we need a registry of registered tokens and corresponding devices. But there are different devices, so how the registry is supposed to point to them? A `void*` can not be used because the lack of type information.
+
+To solve this, we need to define a structure that is given to every device that registers with the registry. But how is that struct going to point to the device?
+
+We can embed this structure in the device's representation (struct). This way, the struct simply doesn't have to point to the device.
+  - If this pointer is passed to a function in the driver, it can simply use `offsetof` to get a pointer to the device struct, as it has the type information.
+  - This way, the device is connected with the inode without revealing any crucial device state, as this structure will only contain the token pair and anything else the userspace needs, like the `file_operations` table.
+
+You might ask, why physical devices use this token number mechanism, as they are plug-in/plug-out devices, so no search drama is involved with them.
+
+---
+
+That's how the Linux kernel implements it.
 
 # Formalization of the Terminology
 
