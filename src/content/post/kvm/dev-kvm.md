@@ -765,12 +765,12 @@ That's why I understand devices as an in-memory representation of a "***resource
 
 As discussed earlier, a resource could be complex enough to have lots of attributes, many of which might have no business with the userspace. That's why the resource is allowed to create multiple entities, each for a set of attributes.
 
-When these entities are organized under a pseudo-filesystem, called `devtmpfs`, the inode that we get represents what we call a "***device file***".
+If the resource exposes these entities, it organizes them under a pseudo-filesystem, called `devtmpfs`. Each exposed entity gets an inode, and this inode is what a "***device file***" is.
 > *`devtmpfs` is discussed later.*
 
 Unlike regular files, where a single entity type ("bytes on a disk") spawns thousands of files, an exposed device attribute (entity type) usually has just one entity and one inode in `devtmpfs`.
 
-For example, the CPU's virtualization capability is exposed as a single `/dev/kvm` node, and every hypervisor opens a session with that same inode.
+For example, the CPU's virtualization capability is exposed as a single `kvm` node in `/dev`.
 
 ---
 
@@ -782,13 +782,11 @@ Let's begin our journey in the device model.
 
 # The Representation of a Resource
 
-In my observation, the device representation is divided into three layers: the core, the specifics, and the userspace interface.
-
-However, there are some nuances to this division, and we will explore them appropriately.
+In my understanding, the software representation of a resource is divided into two parts: the core, and the specifics. However, there is a nuance to this division, which we will explore shortly.
 
 ## The Core Attributes
 
-There are certain attributes that are common to majority of the devices. They are represented by `struct device`.
+There are certain attributes that are common to majority of the resources. They are represented by `struct device`.
 
 **Note: Only 3/46 members are relevant to us. The complete struct can be accessed at [*root/include/linux/device.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/device.h?h=v7.2.12#n702).**
 ```c
@@ -808,96 +806,49 @@ Below is a description of these fields.
 | `(*release)` | Destructor callback executed when the device's reference count drops to zero. |
 
 
-This structure was supposed to represent the common attributes of a device, but only 3 attributes are relevant to us? What kind of core attributes they are even!
+This structure was supposed to represent the common attributes of a resource, but only 3 attributes are relevant to us? What kind of core attributes they are even!
 
-As mentioned, these fields are common to majority of the devices, not "ALL" the devices. There are many silicon capability devices that use these fields; the device for KVM also uses more than these 3 fields. However, the other fields aren't relevant to this discussion, which is why they are omitted.
+As mentioned, these fields are common to majority of the resources, not "ALL" the resources. There are many silicon capabilities that use these fields; the device for the "VMX resource" also uses more than these 3 fields. However, the other fields aren't relevant to this discussion, which is why they are omitted.
 
-Pseudo devices, on the other hand, don't use most of the fields. IOMMU, DMA, power management and bus related stuff, which constitute most of the `struct device`, is irrelevant to pseudo devices. However, the generic fields are still required.
+On the other hand, a resource that is entirely software-defined, doesn't use most of these fields. IOMMU, DMA, power management and bus related stuff, which makes most of `struct device`, is irrelevant to a software resource. However, the generic fields are still required.
 
 Therefore, it might not be incorrect to say that `struct device` primarily represents the core attributes of a hardware resource. For the rest, it is the tax that you have to pay to be exposed as a device.
 
 ## The Specifics
 
-A device has attributes of its own. These attributes, combined with the core attributes, complete a device's representation in memory. This is achieved by creating a specialized structure that embeds a `struct device` alongside device-specific attributes.
+Beyond the common attributes, a resource also has specific attributes. As discussed, a resource can organize these specific attributes into one or more entities (which we call a device). We will call them "**entity structs**".
 
-As discussed, a device can have a wide range of attributes, and they can be organized into multiple structures. All of these structures together represent the whole device.
+The `struct device` instance and the **entity structs** together represent a resource in memory.
 
-A device-specific structure can include the core device attributes in two ways.
+All the entity structs contain a reference to the `struct device` instance, while the driver that manages the physical lifetime of the resource embeds the `struct device` instance ***by value*** in its structure. For physical devices, it is the bus on which the resource is connected.
 
-  1. "***Composition by value***", where a `struct device` instance is embedded.
-
-  2. "***Composition by reference***", where a pointer to an existing `struct device` instance is embedded.
-
-Both mechanisms are used, and the reason is quite simple. The physical device is a single entity; therefore, the count of the core attributes is single as well. Representing the remaining attributes with multiple structures doesn't imply we have to allocate the core attributes again.
-
-That's why the core attributes are allocated once in one device-specific structure, and the remaining device-specific structures just refer to it.
-
-We don't have to worry about this, as the VMX capabilities are represented by a single device-specific structure, called `struct miscdevice`, which embeds a pointer to a `struct device` instance. We will discuss it later.
+The VMX capabilities are represented by a single entity struct, called `struct miscdevice`. It is discussed later.
 
 ---
 
-***Throughout this text, we will use the term "device" synonymously with an entity, which represents a set of attributes that the resource's driver is exposing as one single device.***
+That's how a resource is represented in software. The next step is to export it to the userspace.
 
-## Exporting a Device to Userspace
+# Exporting an Entity Struct to Userspace
 
-`devtmpfs` is a pseudo (RAM-only) filesystem, designed to create and manage the VFS specific state for a device. It is mounted at the `/dev` directory.
+`devtmpfs` is a pseudo (RAM-only) filesystem, designed to create and manage the VFS specific state for an entity struct. It is mounted at the `/dev` directory.
 > *We do not need to understand what mounting a filesystem means.*
 > 
-> *Just remember that the dentries and inodes associated with all the devices that are exported to the userspace are present in the `/dev` directory file.*
+> *Just remember that the dentries and inodes associated with all the entity structs exposed to the userspace are present in the `/dev` directory file.*
 
-The inode for a device can be created in two ways.
-  1. When a physical device is detected and the in-memory representation of the device is created, inode and dentry creation is triggered.
-  2. For silicon capability devices and pseudo devices, the associated driver may or may not be loaded in memory already. During boot, the system creates inodes and dentries for these devices. When a process opens these files, the kernel loads the associated driver in memory, if it is not present already.
+Exporting an entity struct to the userspace involves creating an inode/dentry in `devtmpfs` and connecting it with the entity struct.
 
-When a physical device is removed from the system, the in-memory representation of the device is also removed. This triggers the removal of the inode and dentry from `/dev`.
-  - If a process currently has the file open, the dentry is unlinked from `/dev`, but the inode remains until `close(fd)` is called.
-  - The driver is marked detached, and any future operation on the open descriptor will fail with `-ENODEV`.
+There are two ways in which the inode for an entity struct could be created.
+  1. After the entity struct has been created.
+  2. Without the entity struct.
 
----
+Physical devices mostly use method-1, while silicon and pseudo devices use both of them.
 
-That's the entire representation of a resource (device) in the Linux kernel. The next thing to explore is how this inode is connected with the actual device.
+It is natural to ask how an inode could be created without its entity struct. The answer is, it can be created.
+  - We can absolutely populate the VFS specific fields without the entity struct.
+  - However, without the entity struct, it basically has no meaning.
 
-# The Inode to Device Connection
+Because that's how the kernel does it, the kernel definitely has a great solution. Therefore, the better question is, why we should create an inode without its entity struct?
 
-To connect an inode with its device, we need a pointer to the device struct. However, there is a problem.
-
-## The Problem
-
-The inode/dentry creation logic for physical devices is different from silicon devices and pseudo devices.
-
-The inode/dentry creation is the last step for physical devices. By this time, the device is already detected, its driver is loaded (if not already) and the device representation is created.
-
-Because the device exist already, the inode can be given a pointer to it. When the physical device is removed, its device representations and the inodes/dentries are gracefully removed as well.
-
-Silicon capability devices and pseudo devices are different because their inode/dentry could be created without the actual device representation as well.
-
-Moreover, if these devices are not in use, their drivers could be unloaded, which deletes the device representation, but the inodes/dentries persist.
-
-That's the problem, in brief. Below are the details.
-
----
-
-Hardware devices fall in two categories:
-  1. soldered or internally attached to the motherboard, and 
-  2. external peripherals.
-
-Soldered devices are already known to the kernel. These devices are critical for the functioning of the system, so their existence is paramount, whether they have any business with userspace or not.
-
-Externally connected physical devices are transient. As long as they exist, they are managed. The moment they are removed, their existence terminates. So there is no point in managing state about something that no longer exists.
-
-Silicon and pseudo devices are different. They aren't critical like soldered physical devices.
-
-  - Modern x86 processors support virtualization, but what if it is disabled in the BIOS? Despite the feature existing in the hardware, it is simply not being used.
-
-  - Moreover, a device might be available, but its use is not as universal as a soldered device. It might have one-off uses and then it is never used again in a long time.
-
-Managing these devices EFFICIENTLY is where the complication starts to exist.
-
-  - If the driver for all the pseudo and silicon devices remain loaded in memory, with active device representations, they will consume a considerable amount of memory, while sitting idle.
-
-  - To prevent this wastage, the kernel allows unloading idle drivers. Consequently, the device representation is deleted. However, the inode/dentry persist. Otherwise, how the device would be accessed again!
-
-The kernel takes this idea one step further by allowing to create an inode/dentry for pseudo and silicon devices during boot without the device representation and the driver. The driver is loaded and the device is created only when the first session is created with the inode.
 
 ---
 
