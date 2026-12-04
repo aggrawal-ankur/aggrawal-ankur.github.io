@@ -3,9 +3,21 @@ import type { MarkdownHeading } from "astro";
 
 interface Props {
   headings: MarkdownHeading[];
+  title?: string;
+  url?: string;
+  description?: string;
+  githubUrl?: string;
 }
 
-const { headings } = Astro.props;
+const { headings, title = "", url = "", description, githubUrl } = Astro.props;
+const tweetText = description ? `${title} — ${description}` : title;
+const twitterHref = url
+  ? `https://twitter.com/intent/tweet?text=${encodeURIComponent(tweetText)}&url=${encodeURIComponent(url)}`
+  : "";
+const linkedinHref = url
+  ? `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(url)}`
+  : "";
+const hasActions = Boolean(url || githubUrl);
 const tocHeadings = headings.filter((h) => h.depth >= 1 && h.depth <= 3);
 const minDepth = tocHeadings.length > 0 ? Math.min(...tocHeadings.map((h) => h.depth)) : 1;
 
@@ -53,6 +65,46 @@ for (const h of tocHeadings) {
       <div class="toc-backdrop" aria-hidden="true"></div>
       <aside id="toc-sidebar" class="toc-sidebar" aria-label="Table of contents" data-pagefind-ignore>
         <nav class="toc-nav">
+          {hasActions && (
+            <div class="toc-actions" aria-label="Post actions">
+              {url && (
+                <button type="button" class="toc-action-btn toc-copy-btn" data-url={url} aria-label="Copy link" title="Copy link">
+                  <svg class="toc-copy-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                  </svg>
+                  <svg class="toc-check-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="20 6 9 17 4 12" />
+                  </svg>
+                </button>
+              )}
+              {githubUrl && (
+                <a class="toc-action-btn" href={githubUrl} target="_blank" rel="noopener" aria-label="View Markdown on GitHub" title="View on GitHub">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22" />
+                  </svg>
+                </a>
+              )}
+              {linkedinHref && (
+                <a class="toc-action-btn" href={linkedinHref} target="_blank" rel="noopener" aria-label="Share on LinkedIn" title="Share on LinkedIn">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <line x1="8" y1="10" x2="8" y2="17" />
+                    <circle cx="8" cy="7" r="0.6" fill="currentColor" />
+                    <path d="M12 17v-4a2 2 0 0 1 4 0v4" />
+                    <line x1="12" y1="10" x2="12" y2="17" />
+                  </svg>
+                </a>
+              )}
+              {twitterHref && (
+                <a class="toc-action-btn" href={twitterHref} target="_blank" rel="noopener" aria-label="Share on X" title="Share on X">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 4l7.5 9.5L4.5 20H7l5.5-5.5L17 20h3l-7.8-9.9L19.5 4H17l-4.8 5.2L8 4H4z" />
+                  </svg>
+                </a>
+              )}
+            </div>
+          )}
           <div class="toc-title">On this page</div>
           <ul class="toc-list">
             {groups.map((group) => (
@@ -171,7 +223,8 @@ for (const h of tocHeadings) {
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .toc-edge-arrow {
+    .toc-edge-arrow,
+    .toc-action-btn::after {
       animation: none;
     }
   }
@@ -187,6 +240,70 @@ for (const h of tocHeadings) {
       scrollbar-width: thin;
       scrollbar-color: var(--hairline) transparent;
     }
+  }
+
+  .toc-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 16px;
+  }
+
+  @keyframes toc-sheen {
+    0%, 45% { transform: translateX(-140%); }
+    100% { transform: translateX(140%); }
+  }
+
+  .toc-action-btn {
+    position: relative;
+    overflow: hidden;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+    background: transparent;
+    color: hsl(var(--theme-text) / 0.78);
+    cursor: pointer;
+    text-decoration: none;
+    transition: color 0.18s ease, border-color 0.18s ease, box-shadow 0.22s ease;
+  }
+
+  .toc-action-btn::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(110deg, transparent 15%, hsl(var(--theme-accent) / 0.55) 50%, transparent 85%);
+    transform: translateX(-140%);
+    animation: toc-sheen 3.2s ease-in-out infinite;
+    pointer-events: none;
+  }
+
+  .toc-action-btn:hover {
+    color: hsl(var(--theme-accent));
+    border-color: hsl(var(--theme-accent) / 0.55);
+    box-shadow: 0 0 10px var(--accent-glow, hsl(var(--theme-accent) / 0.25));
+  }
+
+  .toc-action-btn:focus-visible {
+    outline: 2px solid hsl(var(--theme-accent));
+    outline-offset: 2px;
+  }
+
+  .toc-copy-btn .toc-check-icon {
+    display: none;
+  }
+
+  .toc-copy-btn[data-copied="true"] .toc-copy-icon {
+    display: none;
+  }
+
+  .toc-copy-btn[data-copied="true"] .toc-check-icon {
+    display: block;
+    color: hsl(var(--theme-accent));
   }
 
   .toc-title {
@@ -461,6 +578,19 @@ for (const h of tocHeadings) {
     links.forEach((l) => l.addEventListener("click", onLinkClick));
     window.addEventListener("popstate", onPopState);
     window.addEventListener("keydown", onKeyDown);
+
+    const copyBtn = sidebar.querySelector<HTMLButtonElement>(".toc-copy-btn");
+    let copyTimer: number | undefined;
+    copyBtn?.addEventListener("click", async () => {
+      const targetUrl = copyBtn.dataset.url;
+      if (!targetUrl) return;
+      try {
+        await navigator.clipboard.writeText(targetUrl);
+        copyBtn.setAttribute("data-copied", "true");
+        if (copyTimer) clearTimeout(copyTimer);
+        copyTimer = window.setTimeout(() => copyBtn.removeAttribute("data-copied"), 1400);
+      } catch {}
+    });
 
     tocScrollCleanup = () => {
       window.removeEventListener("scroll", onScroll);

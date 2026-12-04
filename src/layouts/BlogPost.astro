@@ -2,7 +2,6 @@
 import { type CollectionEntry, render } from "astro:content";
 import { Image } from "astro:assets";
 
-import ShareButtons from "@/components/blog/ShareButtons.astro";
 import TableOfContents from "@/components/blog/TableOfContents.astro";
 import WebMentions from "@/components/blog/webmentions/index.astro";
 import { getAllPosts, sortMDByDate } from "@/data/post";
@@ -35,6 +34,9 @@ const hasToc = headings.some((h) => h.depth >= 1 && h.depth <= 3);
 const authorName = siteConfig.profile?.name ?? siteConfig.author;
 const comments = siteConfig.comments;
 const postUrl = absoluteUrl(`/posts/${slug}/`, Astro.site);
+const githubUrl = post.filePath
+	? `https://github.com/aggrawal-ankur/aggrawal-ankur.github.io/blob/main/${post.filePath}`
+	: undefined;
 const socialImageAbsolute = absoluteUrl(socialImage, Astro.site);
 
 // "Posts · Month YYYY"
@@ -142,10 +144,14 @@ const giscusThemes = import.meta.env.PROD
 				<article class="post-article">
 					<slot />
 				</article>
-				<TableOfContents headings={headings} />
+				<TableOfContents
+					headings={headings}
+					title={title}
+					url={postUrl}
+					description={description}
+					githubUrl={githubUrl}
+				/>
 			</div>
-
-			<ShareButtons title={title} url={postUrl} description={description} />
 
 			<WebMentions />
 
