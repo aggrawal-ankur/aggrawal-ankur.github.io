@@ -743,50 +743,34 @@ It's time to explore the resource that creates these entities and operation tabl
 
 # The Resource Behind a File
 
-So far, we have explored storage hardware as the resource and regular files as one type of entity that it has. What else could be a resource?
-
 The resource could be broadly classified into three categories: '***physical***', '***silicon***', and '***virtual***'.
 
   1. Storage hardware, or a keyboard-mouse pair, is a physical resource.
   2. A capability in the CPU Silicon, like virtualization in x86 processors, is a silicon resource.
-  3. A software construct running entirely in the kernel space, is a virtual resource.
-
-There is one thing that is common in all of them. They are all devices.
+  3. A software construct running entirely in the kernel space is a virtual resource.
 
 ---
 
 Normally a "device" is associated with physical hardware, something that can be touched, like a mouse, or a keyboard. However, the concept of "device" is much broader, just like files are more than "bytes on a disk".
 
-Just like the resource and entity could be anything, but the "file" is fixed to the entity's representation in the VFS, the resource could be anything as well, and its representation in the device model is what a "device" is.
+From the perspective of the kernel, an entity along with its representation in the device model is what a device is. Because a resource can organize its attributes across multiple entities, there can be multiple devices for a single resource.
 
-That's why I understand devices as an in-memory representation of a "***resource***".
+For example, I have a wireless mouse attached to this system. It's a single resource, but its representation is divided across two "devices".
+```bash
+→ ls -la /dev/input/by-id/*mouse*
+lrwxrwxrwx 1 root root 9 Dec  5 07:43 /dev/input/by-id/usb-MOSART_Semi._2.4G_RF_Keyboard___Mouse-if01-event-mouse -> ../event7
+lrwxrwxrwx 1 root root 9 Dec  5 07:43 /dev/input/by-id/usb-MOSART_Semi._2.4G_RF_Keyboard___Mouse-if01-mouse -> ../mouse2
+
+→ readlink -f /sys/class/input/event7/device /sys/class/input/mouse2/device
+/sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.1/0003:3938:1032.0003/input/input9
+/sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.1/0003:3938:1032.0003/input/input9
+```
+
+The VMX capabilities, on the other hand, are represented by a single entity struct, called `struct miscdevice`, which we will explore later.
 
 ---
 
-As discussed earlier, a resource could be complex enough to have lots of attributes, many of which might have no business with the userspace. That's why the resource is allowed to create multiple entities, each for a set of attributes.
-
-If the resource exposes these entities, it organizes them under a pseudo-filesystem, called `devtmpfs`. Each exposed entity gets an inode, and this inode is what a "***device file***" is.
-> *`devtmpfs` is discussed later.*
-
-Unlike regular files, where a single entity type ("bytes on a disk") spawns thousands of files, an exposed device attribute (entity type) usually has just one entity and one inode in `devtmpfs`.
-
-For example, the CPU's virtualization capability is exposed as a single `kvm` node in `/dev`.
-
----
-
-It is obvious to think that we have to explore the "device model" to understand "devices", but just like the VFS is a deep trench, so is the device model.
-
-Since virtualization is a capability of the processor, we only need to explore the parts in the device model that are relevant to silicon capability devices.
-
-Let's begin our journey in the device model.
-
-# The Representation of a Resource
-
-In my understanding, the software representation of a resource is divided into two parts: the core, and the specifics. However, there is a nuance to this division, which we will explore shortly.
-
-## The Core Attributes
-
-There are certain attributes that are common to majority of the resources. They are represented by `struct device`.
+Every entity struct gets a representation in the device model. It is called `struct device`.
 
 **Note: Only 3/46 members are relevant to us. The complete struct can be accessed at [*root/include/linux/device.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/device.h?h=v7.2.12#n702).**
 ```c
@@ -806,153 +790,140 @@ Below is a description of these fields.
 | `(*release)` | Destructor callback executed when the device's reference count drops to zero. |
 
 
-This structure was supposed to represent the common attributes of a resource, but only 3 attributes are relevant to us? What kind of core attributes they are even!
-
-As mentioned, these fields are common to majority of the resources, not "ALL" the resources. There are many silicon capabilities that use these fields; the device for the "VMX resource" also uses more than these 3 fields. However, the other fields aren't relevant to this discussion, which is why they are omitted.
-
-On the other hand, a resource that is entirely software-defined, doesn't use most of these fields. IOMMU, DMA, power management and bus related stuff, which makes most of `struct device`, is irrelevant to a software resource. However, the generic fields are still required.
-
-Therefore, it might not be incorrect to say that `struct device` primarily represents the core attributes of a hardware resource. For the rest, it is the tax that you have to pay to be exposed as a device.
-
-## The Specifics
-
-Beyond the common attributes, a resource also has specific attributes. As discussed, a resource can organize these specific attributes into one or more entities (which we call a device). We will call them "**entity structs**".
-
-The `struct device` instance and the **entity structs** together represent a resource in memory.
-
-All the entity structs contain a reference to the `struct device` instance, while the driver that manages the physical lifetime of the resource embeds the `struct device` instance ***by value*** in its structure. For physical devices, it is the bus on which the resource is connected.
-
-The VMX capabilities are represented by a single entity struct, called `struct miscdevice`. It is discussed later.
+If you look at the full definition of `struct device`, you will notice that most of the fields are related to IOMMU, DMA, power management and bus, which are primarily relevant to physical resources. A resource that is entirely software-defined has no business with them, but it is the tax you have to pay to be exposed as a device.
 
 ---
 
 That's how a resource is represented in software. The next step is to export it to the userspace.
 
-# Exporting an Entity Struct to Userspace
+# Exporting a Device to Userspace
 
-`devtmpfs` is a pseudo (RAM-only) filesystem, designed to create and manage the VFS specific state for an entity struct. It is mounted at the `/dev` directory.
+`devtmpfs` is a pseudo (RAM-only) filesystem, designed to manage the VFS specific state for an entity struct. It is mounted at the `/dev` directory.
 > *We do not need to understand what mounting a filesystem means.*
 > 
-> *Just remember that the dentries and inodes associated with all the entity structs exposed to the userspace are present in the `/dev` directory file.*
+> *Just remember that the inodes and dentries associated with all the entities exposed to the userspace are present in the `/dev` directory file.*
 
-Exporting an entity struct to the userspace involves creating an inode/dentry in `devtmpfs` and connecting it with the entity struct.
+The kernel provides two ways to create the inode/dentry for a device.
 
-There are two ways in which the inode for an entity struct could be created.
-  1. After the entity struct has been created.
-  2. Without the entity struct.
+  1. Load the driver, create the device(s) and the corresponding inodes and dentries. The inode is not connected with the device until the first session is created. This is done using `modprobe`.
+  2. Create only the inode/dentry and defer the rest until the first session is opened with the inode. This is done using `mknod`.
 
-Physical devices mostly use method-1, while silicon and pseudo devices use both of them.
+When a driver is built into the kernel binary (`vmlinux`), it already exists in the memory.
 
-It is natural to ask how an inode could be created without its entity struct. The answer is, it can be created.
-  - We can absolutely populate the VFS specific fields without the entity struct.
-  - However, without the entity struct, it basically has no meaning.
+  - When a physical resource is detected, the corresponding driver in memory is invoked and the devices and the associated inodes/dentries are created. This could happen either at boot time or while the system is running.
+  - For pseudo/silicon resources, the kernel has a statically compiled list of drivers that need to be loaded during the boot time.
 
-Because that's how the kernel does it, the kernel definitely has a great solution. Therefore, the better question is, why we should create an inode without its entity struct?
+When a driver is compiled as a kernel module (`.ko`), it is not loaded until the need for it arises.
+  - When a physical resource is detected whose driver is not already in memory, the kernel checks if it is compiled as a kernel module, and if it is available, it loads it.
+  - A pseudo/silicon resource can't be detected like this. Therefore, the kernel creates their inodes/dentries during the boot time using `mknod`. When a session is created with the inode, that becomes the trigger for the driver to load and create the device(s).
 
+`modprobe` can also be used to trigger the process, instead of creating inodes/dentries during boot. However, `modprobe` requires root privileges, but inserting a wireless mouse doesn't. `mknod` requires root privileges as well, but the boot process already has them, and opening these statically created inodes during runtime doesn't require root privileges. That's why `mknod` is preferred for drivers that are compiled as external modules.
+
+When a programmer writes a driver, they can use either of the methods, as they generally have root privileges in their environment.
 
 ---
 
-Therefore, we need a mechanism to search the driver, then load it, which will create the device, and then we will be able to return a pointer to it.
+There are two questions in the ideas above.
+  1. In the first method, the inode is not linked with the device. So how the kernel will search the device (entity struct) corresponding to an inode?
+  2. When the inode/dentry is created statically, how the kernel will locate the driver (and load it if not already) and the specific entity struct created by that driver?
 
-Let's work on the solution.
+We need a token of some sort to identify the driver and a particular entity struct created by it.
+  - When the inode is created after the device, basically any unique token could be used, as the inode is simply give that token.
+  - However, when the inode is generated first, the token has to be fixed, otherwise, we won't be able to find the driver and the entity struct.
 
-## The Solution
+If the driver is already loaded, we only have to find the device. But if the driver isn't loaded, we have to locate and load the driver, execute it so the device can be created, followed by returning a pointer to the device.
 
-If you notice, the search has two levels. First we have to identify the driver, then the device.
+Organizing the search at two levels allow us to fasten the lookup, instead of traversing a flat registry.
+> VET THIS.
 
-That implies, both the driver and the device need a separate unique identifier. Both of these identifiers must be given to the inode.
+Therefore, both the driver and the device need a unique token, respectively.
 
-But an inode/dentry can be created without the driver or the device, so how we are supposed to communicate to the driver to get the same identifier and create the device with the same identifier?
+Next, we need a registry of registered tokens and the corresponding devices. But there are different entity structures, so how the registry is supposed to point to them? We need a common pointer.
 
-The only way this is possible is if the tokens are fixed always, at least for these devices whose inode/dentry is created without their driver. Like, for device X, the token pair is fixed to (A, B), no matter where it appears in memory or when.
+  - A typed pointer to the entity is not possible.
+  - A `void*` can not be used because it lacks type information, which is required to extract the `file_operations` table pointer from the entity struct.
 
-After this, we need a registry of registered tokens and corresponding devices. But there are different devices, so how the registry is supposed to point to them? A `void*` can not be used because the lack of type information.
+If we can get a stable anchor inside the entity struct, we can put the token pair, `file_operations` pointer and other stuff important for the userspace inside it. This way, the userspace can only access the fields it needs, the registry gets a pointer to the entity, and `offsetof()` could be used by the driver to obtain the pointer to the entity struct when it is given this pointer (anchor).
 
-To solve this, we need to define a structure that is given to every device that registers with the registry. But how is that struct going to point to the device?
+We can embed this "anchor structure" in the entity struct to avoid managing its lifetime separately.
 
-We can embed this structure in the device's representation (struct). This way, the struct simply doesn't have to point to the device.
-  - If this pointer is passed to a function in the driver, it can simply use `offsetof` to get a pointer to the device struct, as it has the type information.
-  - This way, the device is connected with the inode without revealing any crucial device state, as this structure will only contain the token pair and anything else the userspace needs, like the `file_operations` table.
+This works for tokens that are registered already. What about tokens that are simply not registered yet? This is relevant to inodes created statically using `mknod`.
 
-You might ask, why physical devices use this token number mechanism, as they are plug-in/plug-out devices, so no search drama is involved with them.
+We need a catch-all entry in the registry that catches all the unregistered tokens and uses the token to discover and load the driver, create the device and return a pointer to the anchor structure.
 
 ---
 
 That's how the Linux kernel implements it.
 
-# Formalization of the Terminology
+## Formalization of the Terminology
 
-## Token (Device Number)
+### Token
 
-We have talked about a token. Formally, it is called a "***device number***", which is represented as a 32-bit unsigned integer (`dev_t`).
+The token is called "***device number***". It is a 32-bit unsigned integer (`dev_t`).
 
 It is split into two parts, called "***major***" and "***minor***" numbers.
   - The lower 20 bits make up the minor number and the upper 12 bits make up the major number.
   - Therefore, there are 4096 major numbers and over a million minor numbers per major number (1,048,576, to be exact).
 
+It is computed as: `(major << 20) + minor`.
+
 Major 0 is unused.
-  - For VFS inodes corresponding to non-device files, `i_rdev` is 0 to indicate that it is not for a device.
-  - Major 0 is used as a way to tell the middleman to find a major number dynamically.
+  - For inodes corresponding to non-device files, `i_rdev` is 0 to indicate that it is not for a device.
+  - Major 0 is used as a way to tell the token allocator to find a major number dynamically.
 
-## Middleman
+### The Registry
 
-Each composite device structure is classified into one of the following before it is exported to the userspace.
+There are two registries and each entity structure is classified into one of them before it is exported to the userspace.
   1. Block Devices
   2. Character Devices
 
-So these are two middlemen.
+The registry is a `struct kobj_map` instance.
+> *More on this later.*
 
-We have talked about a central registry that this middleman would maintain. It is called `kobj_map`. It is defined in [*root/drivers/base/map.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/base/map.c?h=v7.2.12).
-
-Both the classifications have used `kobj_map` as their central registry, but recently, block devices have switched to `xarray` instead.
-  - This is the exact [commit](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=e418de3abcda8b102f737919e830024d1455938f).
-  - I am not sure why, and I am not interested to find that out.
+Both the classifications have used `kobj_map` as their central registry, but recently, block devices have switched to `xarray` instead. This is the exact commit [*e418de3a*](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=e418de3abcda8b102f737919e830024d1455938f).
 
 ---
 
-The block device classification is used for devices that handle data in terms of blocks.
-  - For example, certain features of storage devices are best classified as block devices as storage devices handle I/O in terms of blocks.
-  - Therefore, block devices have a very strict use case.
+The block device classification is used for devices that handle data in terms of blocks. For example, storage hardware.
+  - However, the storage hardware isn't entirely a block device from the perspective of the kernel.
+  - The part that reads/writes data in the blocks exposed by the hardware is exposed as a block device, while the rest of the attributes are exposed as character devices.
 
-Block devices don't concern this exploration, so I have not dove into them.
+Therefore, block devices have a very strict use case.
 
-Character devices, on the other hand, are best understood as a "***catch-all category***". If a device needs to be exported to the userspace and is not a block storage device, it is simply classified as a character device. The proof is in the `/dev` directory.
-  - Open it in a GUI file manage, click on any file, and focus on the bottom.
-  - There are only four types of files: directories, symlinks, block devices and character devices. Most of the non-directory files are character device files.
-  - `/dev/kvm` is a character device. What characters does it deal with?
-  - `video0` represents a video capture stream. What characters does it deal with?
+Character devices, on the other hand, are best understood as a "***catch-all category***". If a device needs to be exposed to the userspace and it is not a block device, it is simply classified as a character device.
 
-A character device is simply an interface to export a hardware device, a particular feature of a hardware device, a silicon capability, or a software construct defined in the kernel, to the userspace.
-> *That's why it is a catch-all category.*
+For proof, open the `/dev` directory in a GUI file manager, click on any file, and look at the bottom. If you leave directories and symlinks, most of the remaining files are character device files. For example, `kvm` and `video0` are character device files. What "characters" do they even deal with!
 
-Why it is called a character device is something I don't know. But I'd love to know.
+A character device is simply an interface to expose a device to the userspace. It could be backed by an resource. *That's why it is a catch-all category.*
 
-Since character devices is what that concern us, we will talk only about them.
+> *I don't know the logic behind the name "character devices". But I'd love to know.*
+
+Since `/dev/kvm` is a character device, that's what we will explore.
 
 # Character Devices
 
-The middleman for character devices is defined in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12).
+The character device registry (`chrdevs`) is defined in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12).
 
 There are two ways in which a driver can request a major number.
-  1. Ask for a specific major number and allocation would be denied if it is not available. `register_chrdev_region()` is used for this purpose.
-  2. Just ask for a major number and let the middleman find one dynamically. `alloc_chrdev_region()` is used for this purpose.
+  1. Ask a specific major number and allocation would be denied if it is not available. `register_chrdev_region()` is used for this purpose.
+  2. Just ask one and let the token allocator find one dynamically. `alloc_chrdev_region()` is used for this purpose.
 
-The middleman compulsorily asks the driver to specify the count of minor numbers it needs corresponding to a major number.
+> *They are discussed in detail later.*
+
+The token allocator asks the driver to specify the count of minor numbers it needs, corresponding to a major number.
   - The driver has to specify the lower bound minor number and the count of minor numbers.
   - Therefore, the final range that the driver reserves is `[baseminor, baseminor + count - 1]` for `major`.
 
-A driver can claim 
-  1. a set of contiguous minor numbers for a major number.
-  2. multiple sets of contiguous minor numbers for the same major number.
-  3. a set of minor ranges corresponding to different major numbers.
-  4. all the minor numbers corresponding to a major number, effectively claiming the whole major number.
-
-But there are some nuances to it, discussing which is out of the scope of this exploration. We don't require them anyways.
+Therefore, a driver can claim 
+  1. a single major and minor number.
+  2. a set of contiguous minor numbers corresponding to a major number.
+  3. all the minor numbers corresponding to a major number, effectively claiming the whole major number.
+  4. different sets of minor ranges corresponding to different major numbers.
 
 
 ## Registry of Range Reservations
 
-Whenever a driver requests a major number, the middleman creates a `char_device_struct` entry for it upon successful allocation. It is defined in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12#n32). One field is omitted here.
+Whenever a driver requests a major number, the token allocator creates a `struct char_device_struct` instance for it, upon successful allocation. It is defined in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12#n32).
 
 ```c
 #define CHRDEV_MAJOR_HASH_SIZE 255
@@ -967,6 +938,7 @@ static struct char_device_struct {
   char name[64];
 } *chrdevs[CHRDEV_MAJOR_HASH_SIZE];
 ```
+> *One field is omitted here.*
 
 We can break it in two parts: the struct declaration, and the array declaration.
 ```c
@@ -984,9 +956,7 @@ static struct
 char_device_struct *chrdevs[CHRDEV_MAJOR_HASH_SIZE];
 ```
 
-A `struct char_device_struct` represents one contiguous range reservation. These structures are organized into linked lists, instead of a flat registry.
-
-`chrdevs` is an array of pointers, each pointing to a linked list of `struct char_device_struct`.
+A `struct char_device_struct` represents one contiguous range reservation. These structures are organized into linked lists, instead of a flat registry, and `chrdevs` is an array of pointers to these linked lists.
 
 | Field | Description |
 | ----- | ----------- |
@@ -997,21 +967,17 @@ A `struct char_device_struct` represents one contiguous range reservation. These
 | `name`  | The name of the driver. |
 
 
-The highlight of this data structure is how the linked lists are populated. It uses `(major % CHRDEV_MAJOR_HASH_SIZE)` to determine the index of the linked list to which a `struct char_device_struct` should be added.
+The highlight of this data structure is how the linked lists are populated. It uses `(major % CHRDEV_MAJOR_HASH_SIZE)` to determine the index of the linked list to which a `struct char_device_struct` instance should be added.
 
-  - When a driver reserves major 10 for 0-20 minor range, its `char_device_struct` goes into `chrdevs[10]`, as `(10 % 255) is 10`. When a driver reserves major 10, but for 60-100 minor range, its `char_device_struct` goes into the same linked list.
+  - When a driver reserves major 10 for 0-20 minor range, its `char_device_struct` goes into `chrdevs[10]`, as `(10 % 255) is 10`.
   - When a driver reserves major 265 for any minor range, its `char_device_struct` also goes into the `chrdevs[10]` linked list as `(265 % 255) is 10`.
 
-A `char_device_struct` only declares a range reservation. How is that range used, whether it is used at all, etc, is not any of its business. It lives until the driver is unloaded, or it frees the reservation.
+A `char_device_struct` is only a record of a range reservation. How is that range used, or whether it is used at all, is not any of its business. It lives until the driver is unloaded, or the driver itself releases it.
 
 
-## Userspace Representation of a Composite Device Struct
+## The Anchor Struct
 
-When the driver prepares a composite device struct for export, it assigns it a minor number corresponding to a major number.
-
-The composite device will have a file operations table defined for it by the driver.
-
-The device number (major-minor pair) and the file operations table for that composite device struct are packed into a `struct cdev` instance. It is defined in [*root/include/linux/cdev.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/cdev.h?h=v7.2.12).
+The device number (`dev_t`) and the `file_operations` table pointer are packed into a `struct cdev` instance. It is defined in [*root/include/linux/cdev.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/cdev.h?h=v7.2.12).
 
 ```c
 struct cdev {
@@ -1031,29 +997,29 @@ Below is a description of the relevant fields.
 
 | Field   | Description |
 | -----   | ----------- |
-| `ops`   | The driver's function pointer table for userspace calls. |
-| `list`  | Linked list tracking all open `inode`s pointing to this device (used to purge them if the device unplugs). |
-| `dev`   | The starting 32-bit device number encoding the Major and starting Minor number. |
+| `ops`   | The driver's function pointer table for the entity. |
+| `list`  | Linked list tracking all inodes pointing to this device (used to purge them if the device unplugs). |
+| `dev`   | The device number. |
 | `count` | The number of consecutive minor numbers this `cdev` instance is responsible for handling. |
 
 
-Earlier we have discussed that each composite device struct is classified into a block device or a character device if it needs to be exported to the userspace. That means, one `struct cdev` corresponds to one composite device struct, which either represents a whole device, or a particular functionality in the device. This thing is still true, but there is one more thing.
+We have discussed that the anchor is one per entity struct. Then what does `count` imply here?
 
-We have discussed that a device can have multiple features which might be distinct enough to be represented as separate composite device representations. What about devices that have the same features multiple times? For example, take a USB Hub. It has multiple identical USB ports.
-  - We can simply create one `struct cdev` representing the entire USB Hub.
-  - We can assign each USB port's device representation a minor number and a function that directs control to the exact USB port based on the minor number.
+We have discussed that a resource can have multiple features which might be distinct enough to be represented as separate devices. What about resources that have the same features multiple times? Take a USB Hub, for example.
 
-That's the idea behind one one cdev managing multiple devices. That's why `struct cdev` has the `count` field. It indicates the total number of devices (minor numbers) this `struct cdev` manages.
+A USB Hub has multiple identical USB ports. We can simply create one `struct cdev` representing the entire USB Hub and assign each USB port's entity struct a minor number and a demultiplexer function that directs the operations to the correct USB port based on the minor number.
+
+That's the idea behind one cdev managing multiple entity structs.
   - When there one `struct cdev` per composite device, `count` is simply 1 and the device number represents the exact device token.
   - When there is one `struct cdev` for more than one composite device representation, the count of devices is indicated by `count` and the minor number in the device number is the `baseminor` of the minor range.
 
-This detail is very crucial to understand `/dev/kvm` as well.
+Make sure you understand this detail well, as it is important to understand `/dev/kvm`.
 
-## Registry of all the registered Userspace Representations
+## Registry of Exposed Entities
 
-`cdev_map` is the central character device registry. It is a record of all the composite device structures that are exported to the userspace.
+`cdev_map` is the character device registry. It is a record of all the entity structures that are exposed to the userspace.
 
-It is a `kobj_map` instance, defined in [*root/drivers/base/map.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/base/map.c?h=v7.2.12). The file also includes the operations defined on a `kobj_map`.
+It is a `struct kobj_map` instance, defined in [*root/drivers/base/map.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/base/map.c?h=v7.2.12). The file also includes the operations defined on a `kobj_map`.
 
 ```c
 struct kobj_map {
@@ -1077,29 +1043,29 @@ struct kobj_map {
 | Field   | Description |
 | -----   | ----------- |
 | `next`  | Points to the next `struct probe` in the linked list. |
-| `dev`   | The starting device number (major-minor pair) for this range. |
+| `dev`   | The device number (major and baseminor pair). |
 | `range` | The number of consecutive minor numbers this `probe` covers. |
 | `get`   | The function pointer used to look up the actual device. *More on this later.* |
 | `data`  | Pointer to the actual device data, i.e. `struct cdev` for character devices. |
 
 
-`kobj_map` is quite similar to `chrdevs`.
-  - Both declare an array of 255 pointers, each pointing to the head of a linked list.
-  - The linked lists are populated using `(major % 255)`.
+> *`data` is of type `void*`, which is probably because it was used by both character and block devices.*
+
+Why `range` is a 64-bit unsigned value, when minor numbers are 20-bit only and we have a unsigned 32-bit container? It is discussed later.
+
+`kobj_map` is quite similar to `chrdevs`. Both declare an array of 255 pointers, each pointing to the head of a linked list that are populated using `(major % 255)`.
 
 ---
 
-To understand this central registry, we have to understand `kobj_map`. There are four operations defined on it. I recommend opening [*root/drivers/base/map.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/base/map.c?h=v7.2.12) and walk along.
+To understand this registry, we have to understand `kobj_map`. There are four operations defined on it. I recommend opening [*root/drivers/base/map.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/base/map.c?h=v7.2.12) and walk along.
 
 ### kobj_map_init()
 
 It is called by `chrdev_init()` in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12#n671). It allocates a `kobj_map` instance on heap and returns a pointer to it, which is stored in `cdev_map`.
 
-All the linked lists are initialized to a sentinel `struct probe` node. This sentinel node is very important as it is responsible to load a module on demand (if it not exist already).
+The function allocates a zero-initialized instance of `struct probe` on heap and every every linked list points to it. This is the sentinel probe, responsible to load a driver on demand.
 
-The function allocates a zero-initialized instance of `struct probe` on heap. This instance is the sentinel node (probe) in every linked list.
-
-Its device number (dev) is set to 1 and the range is set to `~0UL`. First of all, a minor number spans across 20 bits, then why the range variable is a 64-bit field? I am not sure why!
+Its device number (dev) is set to 1 and the range is set to `~0UL`.
 
 Let's understand this sentinel probe.
 
@@ -1146,7 +1112,7 @@ It is calculating the major number corresponding to two inputs. `dev` makes sens
   - Therefore, `dev + range - 1` gives us the highest possible device number in the given range.
 
 If a range is small, `MAJOR(dev)` and `MAJOR(dev + range - 1)` will be equal. But, if a range is large enough that it crosses the current major number boundary, then they will be unequal.
-  - For example, take major 10 and baseminor 1,048,570. The device number would be: 11534336.
+  - For example, take major 10 and baseminor 1,048,570. The device number would be: 11534330.
   - If the range is 40, `dev + range - 1` would be 11534376, which corresponds to major 11. So the range is split across two majors, which is what `n` represents.
 
 The thing that is disturbing here is why a driver would choose a range which splits across two majors? I mean, the driver has all the information to prevent it. It has to pass the `baseminor` and the count of minor numbers. It can simply ensure that the range does not cross the major number boundary.
