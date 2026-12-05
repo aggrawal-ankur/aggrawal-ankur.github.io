@@ -763,14 +763,17 @@ const giscusThemes = import.meta.env.PROD
 	.post-article p:has(+ ol) {
 		margin-bottom: 10px;
 	}
+	.post-article p:has(+ blockquote) {
+		margin-bottom: 4px;
+	}
 
 	.post-article blockquote {
-		margin: 28px 0;
-		padding: 4px 0 4px 22px;
+		margin: 0 0 24px;
+		padding: 0 0 2px 16px;
 		border-left: 2px solid hsl(var(--theme-accent));
 		color: hsl(var(--theme-text-muted));
-		font-size: 18px;
-		line-height: 1.65;
+		font-size: 16px;
+		line-height: 1.6;
 		width: 100%;
 		max-width: 100%;
 		box-sizing: border-box;
@@ -1005,7 +1008,7 @@ const giscusThemes = import.meta.env.PROD
 		.post-article h3 { font-size: 17px; margin: 22px 0 10px; }
 		.post-article ul { padding-left: 0; }
 		.post-article ul li { padding-left: 18px; }
-		.post-article blockquote { padding-left: 16px; font-size: 16.5px; }
+		.post-article blockquote { padding-left: 14px; font-size: 15px; }
 		.post-article figcaption { font-size: 13.5px; }
 	}
 
