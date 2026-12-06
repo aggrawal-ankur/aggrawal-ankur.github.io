@@ -21,7 +21,7 @@ Therefore, this writing is an attempt to understand files in Linux so that I can
 
 I prefer long writings, instead of a series of short articles. This is a significant time, energy and attention investment for a reader. Therefore, below are some notes for you so that you can evaluate if this writing is worth your valuable time, energy and attention.
 
-# Notes For The Reader {collapsed} {no-read-time}
+# Notes For The Reader <!-- {collapsed} {no-read-time} -->
 
 1. I have used the [*Linux v7.2.12*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/?h=v7.2.12) source tree as the reference for this exploration.
 
@@ -33,7 +33,7 @@ I prefer long writings, instead of a series of short articles. This is a signifi
 
 5. Structures in the kernel are observed to have two kinds of comments. 1) A huge block of multi-line comment explaining each member before the structure is defined, and 2) comments tied to specific members in a struct. Some comments were useful, others were not. I have removed the comments entirely.
 
-6. When it comes to pointers, I prefer the asterisk to be on the side of the type, instead of the variable name, but the kernel has the opposite. I have changed it to my liking.
+6. When it comes to pointers, I prefer the asterisk to be on the side of the type, instead of the variable name, but the kernel has the opposite. I have changed it to my liking wherever required.
 
 7. Steps 3, 4 and 5 were taken to improve the signal. Formatting the source code and removing the comments doesn't change the implementation. The code is not altered by any means.
 
@@ -207,7 +207,7 @@ The resource must be allowed to create multiple kinds of entities that map to di
 This allows a resource to expose only the selected features.
 
 Now the model becomes:
-```
+``` {no-read-time}
                                    Resource
                      __________________/|\___________________
                      |                  |                   |
@@ -287,7 +287,7 @@ An inode is a reference-counted object. As long as there is a reference to it, i
 ---
 
 **Note: Only 15/56 members are relevant to us. The complete struct can be accessed at [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12#n762).**
-```c
+```c {no-read-time}
 struct inode {
   umode_t i_mode;
 
@@ -361,7 +361,7 @@ While an inode maintains the permanent record of an entity in the VFS, a caller 
 
 **Note: Only 7/19 members are relevant to us. The complete structure can be accessed at [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12#n1255).**
 
-```c
+```c {no-read-time}
 struct file {
   fmode_t f_mode;
   const struct file_operations *f_op;
@@ -402,7 +402,7 @@ An entry in a directory file is represented by `struct dentry`, which stands for
 
 **Note: Only 5/16 members are relevant to us. The complete structure can be accessed at [*root/include/linux/dcache.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/dcache.h?h=v7.2.12#n93).**
 
-```c
+```c {no-read-time}
 struct dentry {
   struct dentry *d_parent;
 
@@ -435,7 +435,7 @@ Below is a description of each field.
 
 
 You may have noticed that the function of `d_children` is that of a pointer, but it is defined like a structure. It is defined in [*root/include/linux/types.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/types.h?h=v7.2.12#n208).
-```c
+```c {no-read-time}
 struct hlist_node {
   struct hlist_node *next, **pprev;
 };
@@ -478,7 +478,7 @@ There are two kinds of links: "***hard links***" and "***soft links***". Soft li
 ---
 
 Link files are conceptually comparable to shallow copy in programming. For example, updating `*y` in the snippet below updates `x` too, as both of them point to the same entity.
-```c
+```c {no-read-time}
 #include <stdio.h>
 
 int main(void){
@@ -700,7 +700,7 @@ The VFS provides several `operations` templates. Our focus needs to be on `struc
 A resource creates one instance for each type of entity it wants to expose and populates the relevant function pointers; the rest are automatically `NULL`, as it is initialized on static storage.
 
 When an entity of that type is created, a pointer to the relevant `file_operations` instance is stored in its inode.
-> *This is largely true, but involves a detail which we will discuss in the devices section.*
+> *This is discussed later in the devices section.*
 
 When a session is opened with an inode, the `file_operations` field of the inode is copied into the `file_operations` field of the `struct file` instance.
 
@@ -758,7 +758,7 @@ Normally a "device" is associated with physical hardware, something that can be 
 From the perspective of the kernel, an entity along with its representation in the device model is what a device is. Because a resource can organize its attributes across multiple entities, there can be multiple devices for a single resource.
 
 For example, I have a wireless mouse attached to this system. It's a single resource, but its representation is divided across two "devices".
-```bash
+```bash {no-read-time}
 → ls -la /dev/input/by-id/*mouse*
 lrwxrwxrwx 1 root root 9 Dec  5 07:43 /dev/input/by-id/usb-MOSART_Semi._2.4G_RF_Keyboard___Mouse-if01-event-mouse -> ../event7
 lrwxrwxrwx 1 root root 9 Dec  5 07:43 /dev/input/by-id/usb-MOSART_Semi._2.4G_RF_Keyboard___Mouse-if01-mouse -> ../mouse2
@@ -943,7 +943,7 @@ static struct char_device_struct {
 > *One field is omitted here.*
 
 We can break it in two parts: the struct declaration, and the array declaration.
-```c
+```c {no-read-time}
 struct char_device_struct {
   struct char_device_struct *next;
 
@@ -981,7 +981,7 @@ A `char_device_struct` is only a record of a range reservation. How is that rang
 
 The device number (`dev_t`) and the `file_operations` table pointer are packed into a `struct cdev` instance. It is defined in [*root/include/linux/cdev.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/cdev.h?h=v7.2.12).
 
-```c
+```c {no-read-time}
 struct cdev {
   struct kobject kobj;
   struct module *owner;
@@ -1246,7 +1246,7 @@ base_probe(dev_t dev, int *part, void *data)
 
 When `kobj_map()` is called by `cdev_add()`, it passes `exact_match()` as the `probe` function argument required by `kobj_map()`. Therefore, every non-sentinel `struct probe` has its `probe` function pointer pointing to the `exact_match()` function. For sentinel probes, it points to the `base_probe()` function.
 
-If the matched probe is not the sentinel probe, `exact_match` is called and the pointer to the `struct kobject` instance inside the `struct cdev` instance is extracted and returned. A pointer to the `struct cdev` instance associated with the device is stored in `p->data` is passed to it. Remember, `kobj_map` was used by block devices as well, which explains why `data` is of the type `void*`. Later on, `chrdev_open()` operates on it, which we will discuss shortly.
+If the matched probe is not the sentinel probe, `exact_match` is called and the pointer to the `struct kobject` instance inside the `struct cdev` instance is extracted and returned. A pointer to the `struct cdev` instance associated with the device is stored in `p->data` is passed to it. Remember, `kobj_map` was used by block devices as well, which explains why `data` is of the type `void*` and `kobject` acts as a stable anchor inside it. Later on, `chrdev_open()` operates on it, which we will discuss shortly.
 
 If it was the sentinel probe, then `base_probe` is called, which calls `request_module()` and initiates dynamic driver loading. The driver is loaded and executed to create the device(s). After this, `cdev_map` is updated to include the device(s).
 > *You might notice what `*index` is doing here. Both the probe functions expect it and none of them use it. I don't know why!*
@@ -1261,87 +1261,68 @@ That's how a valid probe is searched.
 
 Let's read `char_dev.c` now. There are lots of functions, which is obvious as they represent the whole lifecycle of a character device, but we don't need all of them.
 
-### cdev_init()
+### Initializer Functions
 
-It takes a pointer to the `struct cdev` instance in the entity struct. It initializes all the members to zero.
+`cdev_init()` takes a pointer to the `struct cdev` instance in the entity struct. It initializes all the members to zero.
   - Initializes the inode list head. *More on this later.*
   - Initializes the kobject.
   - Sets its file pointer to the table of file operations passed by the driver.
 
-### cdev_alloc()
-
-We know that `struct cdev` could be embedded directly in the entity struct, or allocated separately when a case requires it. This function is used for that purpose.
-> *We will see where it is used later.*
-
-It allocates one `struct cdev` with `kzalloc_obj`, so zero-initialized, initializes its list head and kobject, and returns a pointer to it.
+`cdev_alloc()` is similar to to `cdev_init()`, except it allocates the `struct dev` instance as well.
 
 ### chrdev_open()
 
-In [root/fs/inode.c](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/inode.c?h=v7.2.12#n2679), there is a function called `init_special_inode`.
-  - It runs whenever a VFS inode is created for a device file.
-  - It takes an inode and sets the file_operations table pointer. On line 2684, it sets it to `&def_chr_ops` for character devices.
+In [*root/fs/inode.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/inode.c?h=v7.2.12#n2679), there is a function called `init_special_inode()`. It runs whenever an inode for a device is created.
 
-Therefore, all the VFS inodes corresponding to a character device have their `file_operations` table set to `&def_chr_ops` initially, which is defined in char_dev.c.
+It takes an inode and sets the `file_operations` table pointer, i.e. `i_fop`. On line 2684, it sets it to `&def_chr_ops` for character devices, which is defined in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12#n449).
+
 ```c
 const struct file_operations def_chr_fops = {
 	.open = chrdev_open,
 	.llseek = noop_llseek,
 };
 ```
-  - Don't worry about `.llseek`.
+> *Don't worry about `.llseek`.*
 
-Whenever a character device file is opened using the `open()` syscall, the control eventually reaches `def_chr_ops.open()`, which resolves to `chrdev_open()`.
-> *We will talk about this flow in detail later.*
-
-That's how `chrdev_open()` receives the `struct file` and `struct inode` pointers.
+Whenever a character device file is opened using the `open()` syscall, and the file was opened for the first time after the device has been created, the control eventually reaches `def_chr_ops.open()`, which resolves to `chrdev_open()`.
 
 It calls `kobj_lookup()` with `inode->i_rdev` as the device number. As discussed,
   - if the `cdev` representation is already registered with the `cdev_map`, a pointer to the `kobject` instance inside it is returned.
   - if the `cdev` representation is not registered yet, `kobj_lookup()` tries to load the corresponding kernel module and get the device registered with it. If succeeded, the expected `kobject` pointer is returned, otherwise, `NULL`.
 
-If `kobj_lookup()` returns `NULL`, `-ENXIO` is returned, which means no such device or address ([root/include/uapi/asm-generic/errno-base.h](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/uapi/asm-generic/errno-base.h?h=v7.2.12#n10)).
+If `kobj_lookup()` returns `NULL`, `-ENXIO` is returned, which means ["*no such device or address*"](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/uapi/asm-generic/errno-base.h?h=v7.2.12#n10).
 
 If not null, `container_of()` is used to find the `struct cdev` instance. This pointer is cached in `inode->i_cdev` so that successive operations don't have to undergo lookup.
 
 Next it extracts the actual `file_operations` table associated with this character device and assign that pointer to the `struct file` instance's `f_op`.
 
 If the driver's provided file pointer table has an entry for the `open()` fn, it is called. It is not mandatory, but many drivers provide it. Two possible reasons are:
-  1. When a `cdev` represents multiple devices, the `open()` resolves the actual device associated with the minor, as the cdev only represents the range record here. That function further updates the file operations table pointer and attaches driver specific state to the `struct file` instance.
-  2. If the driver involves per instance data, that needs to be attached to the file instance, and the open() does that.
+  1. When a `cdev` represents multiple devices, the `open()` resolves the actual device and operations table associated with the minor, as the cdev only represents the range record here.
+  2. If the driver involves per-session state that needs to be attached to the file instance, `open` does that.
 
-That's `chrdev_open()` for you.
-
-----
-
-We can notice that everything here is structured around `struct kobject`. When both char devices and block devices used `kobj_map`, `struct kobject` acted as a stable anchor inside a struct which is not known to `kobj_map`.
+That's `chrdev_open()` for you. It is the time to explore `/dev/kvm`.
 
 # Miscellaneous Devices
 
-If a driver wish to define only one device for the userspace accessibility, they would have to claim one major and one minor. This thing happening on a large scale would pollute the cdev_map, slowing down lookups, among other things that I would love to know.
+The driver has to claim a major number and a minor range to expose its entities to the userspace. If a driver exposes only one entity, it would have to claim one major and one minor. This can pollute the registry and slow down the lookups.
 
-Then there are devices which offer the same feature multiple times.
+There are devices which offer the same feature multiple times, like a USB Hub.
 
-Earlier, major numbers were scarce (255 only). For every device register, you need a major before you get a minor.
+The kernel has miscellaneous devices for such scenarios. The miscellaneous subsystem reserves a fixed major number (10), and a driver can simply request a minor number under it. Every registered device gets a `struct miscdevice`.
 
-For these reasons, miscellaneous devices were introduced. The miscellaneous subsystem reserves a fixed major number, i.e. 10, and any driver can hook into it and request a minor number for their device.
-
-As per the rule, the miscellaneous subsystem gets a cdev, and the devices that hook into it don't. Instead of `struct cdev`, they get a `struct miscdevice`, which is strictly for one device. No range drama. The misc subsystem ensures connecting the device with the userspace.
-
-The virtualization machine extensions, which are exported as KVM, also use the miscellaneous subsystem. Remember (10/232) in the output of `file`? That's the identity of the `/dev/kvm` character device file, i.e. major 10 and minor 232.
-
+The VMX silicon resource is also a miscellaneous device. Remember `10/232` or `10, 232`? Now you know what that means.
 ```bash
 $ file /dev/kvm                               
 /dev/kvm: character special (10/232)
 ```
 
-The whole subsystem is defined in two files: [root/drivers/char/misc.c]() and [root/include/linux/miscdevice.h]().
+The whole subsystem is defined in two files: [*root/drivers/char/misc.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/char/misc.c?h=v7.2.12) and [*root/include/linux/miscdevice.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/miscdevice.h?h=v7.2.12).
 
 ## misc_init()
 
-It claims the major number 10 for the misc subsystem by registering a cdev for it. 
+It claims major 10 and the minor range, i.e. `[0, MINORMASK]`.
 
-The highlight of this is `&misc_ops`, which is passed in place of the `file_operations` table for this character device.
-
+It passes `&misc_ops`as the `file_operations` table for this character device.
 ```c
 static const struct file_operations misc_fops = {
 	.owner   = THIS_MODULE,
@@ -1350,17 +1331,20 @@ static const struct file_operations misc_fops = {
 };
 ```
 
-It defines `misc_open` as the `open` function. We will explore it soon.
+It defines `misc_open` as the `open` function, which we will explore shortly.
 
 ## misc_register()
 
 It is used to register a device in the miscellaneous subsystem.
 
-The miscellaneous subsystem allows a driver to request a minor number in two ways.
-  1. A fixed minor.
-  2. A dynamically chosen minor.
+A driver can request a fixed minor, or a dynamic minor.
+  - `minor < 255` indicates a fixed minor request.
+  - `minor == 255` indicates a dynamic minor request. The dynamic pool is everything above 255.
+  - `minor > 255` is invalid and the request is rejected.
 
-Thr driver creates a `miscdevice` struct.
+If it is a fixed minor request, the driver traverses `misc_list`, which is a doubly linked list of all the registered miscellaneous devices, to check if the request minor number is free.
+
+If allocation was successful, `struct miscdevice` is created and added into the misc device registry, i.e. `misc_list`.
 ```c
 struct miscdevice {
   int minor;
@@ -1375,37 +1359,25 @@ struct miscdevice {
 };
 ```
 
-If the minor is set with a number less than 255, it's a fixed minor number request. If the minor is set to 255, it is a dynamic minor request.
-
-The function starts by evaluating what type of request it is.
-
-If the minor is set to anything else, i.e. `>255`, the request is rejected. Otherwise, the process of minor number allocation is started.
-
-If it is a dynamic minor request, `misc_minor_alloc()` is called directly to find and allocate a free minor number.
-
-If it is a fixed minor request, the driver traverses `misc_list`, a doubly linked list of all the registered miscellaneous devices to check if the request minor number is free. If it is, `misc_minor_alloc()` is called to allocate it.
-
-If allocation was successful, the registration is added into `misc_list`.
-
 ## misc_open()
 
 It starts by extracting the minor number from `inode->i_rdev`.
 
-It traverses the `misc_list` linked list and find the node that matches with the minor number in the inode.
+It traverses the misc-registry (`misc_list`) and find the matching `miscdevice`.
 
 If a match is found, the pointer to the `struct miscdevice` is cached in `c` and the pointer to the `file_operations` table is extracted from it and cached into `new_ops`.
 
-If it is a fixed minor (i.e. `<255`) and `new_ops` is `NULL`, the driver associated with the `miscdevice` is not in the memory yet. So the module is loaded dynamically with `request_module()` and the list is traversed again to find the miscdevice pointer and the file operations table. If it has failed, we return "No such device or address".
+If it is a fixed minor (i.e. `<255`) and `new_ops` is still `NULL`, the driver associated with the `miscdevice` is not in memory yet. So the module is loaded dynamically with `request_module()` and the list is traversed again to find the `miscdevice` and the operations table. If it has failed, we return `-ENXIO`.
 
-The `miscdevice` is attached to the `struct file` instances `private_data` field. Why thought? And the `file_operations` table, which was oreviously for the misc system, is replaced by the driver's table. If the driver defines it's own `open()`, it is executed, otherwise returned.
+The `miscdevice` is attached to the `struct file` instance's `private_data` field. **Why though?** And the `file_operations` table, which was previously for the misc system, is replaced by the driver's table. If the driver defines it's own `open()`, it is executed, otherwise returned.
 
 That's the miscellaneous subsystem.
 
-## ioctl(): Input/Output Control System Call
+# ioctl(): Input/Output Control System Call
 
 The driver exists in the kernel space, hence the functions it defines also exist there. These functions are accessed by a userspace application.
 
-Userspace apps rely on system calls to transition to ring 0. That means, we need the same syscall mechanism to access these driver functions. If every entrypoint function in a driver is defined as a system call, that will pollute the system call table (Linux ABI), but we need the same mechanism.
+Userspace apps rely on system calls to transition to ring 0. That means, we need the same syscall mechanism to access these driver functions. If every entrypoint function in a driver is defined as a system call, that will pollute the system call table.
 
 Basically, we need a method to define custom system calls, such that
   1. the core system calls table remains untouched,
@@ -1413,48 +1385,44 @@ Basically, we need a method to define custom system calls, such that
   3. no central registry of these "custom system calls" is maintained.
   4. these custom system calls have a transient existence, where they exist as long as the provider exist (driver is in memory) and they vanish once the driver is unloaded from memory.
 
-To achieve this, the kernel has created a system call whose only purpose is to allow a driver to export its entrypoint functions as system calls.
-
-This system call is `ioctl()`. It stands for "***Input/Output Control***".
-
-It is defined in [root/fs/ioctl.c](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/ioctl.c?h=v7.2.12).
+The kernel has created a dedicated system call for this purpose. It is called `ioctl()`, which stands for "***Input/Output Control***". It is defined in [*root/fs/ioctl.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/ioctl.c?h=v7.2.12).
 
 We know that every driver defines a `file_operations` table, which contains pointers to all the functions it wants to export.
 
-Let's look at [root/virt/kvm/kvm_main.c](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/virt/kvm/kvm_main.c?h=v7.2.12).
+Have a look at [*root/virt/kvm/kvm_main.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/virt/kvm/kvm_main.c?h=v7.2.12).
 
-Search for "struct file_operations". We can find 9 occurrences of it, 8 of which are for actual pointer tables, of which, four are relevant to us.
-```c
+Search `"struct file_operations"`. We can find 9 occurrences of it, 8 of which are for actual pointer tables, of which, four are relevant to us.
+```c {no-read-time}
 static struct file_operations kvm_vcpu_fops = {
 	.release        = kvm_vcpu_release,
 	.unlocked_ioctl = kvm_vcpu_ioctl,
 	.mmap           = kvm_vcpu_mmap,
-	.llseek		= noop_llseek,
+	.llseek         = noop_llseek,
 	KVM_COMPAT(kvm_vcpu_compat_ioctl),
 };
 
 static struct file_operations kvm_device_fops = {
 	.unlocked_ioctl = kvm_device_ioctl,
-	.release = kvm_device_release,
+	.release        = kvm_device_release,
 	KVM_COMPAT(kvm_device_ioctl),
-	.mmap = kvm_device_mmap,
+	.mmap           = kvm_device_mmap,
 };
 
 static struct file_operations kvm_vm_fops = {
 	.release        = kvm_vm_release,
 	.unlocked_ioctl = kvm_vm_ioctl,
-	.llseek		= noop_llseek,
+	.llseek         = noop_llseek,
 	KVM_COMPAT(kvm_vm_compat_ioctl),
 };
 
 static struct file_operations kvm_chardev_ops = {
 	.unlocked_ioctl = kvm_dev_ioctl,
-	.llseek		= noop_llseek,
+	.llseek         = noop_llseek,
 	KVM_COMPAT(kvm_dev_ioctl),
 };
 ```
 
-`kvm_chardev_ops` is registered with `struct miscdevice` instance corresponding to the character device file `/dev/kvm`. It handles system-wide capabilities. Check line 5586.
+`kvm_chardev_ops` is registered with the `struct miscdevice` instance for `/dev/kvm` and handles system-wide capabilities. Check line 5586 in `kvm_main.c`.
 ```c
 static struct miscdevice kvm_dev = {
 	KVM_MINOR,
@@ -1471,22 +1439,21 @@ static struct miscdevice kvm_dev = {
 
 ---
 
-Remember the `open()` function in `struct cdev` instance that manages multiple devices (minors)? It basically is a switch case that traverses a list and finds the appropriate `file_operations` table.
+`unlocked_ioctl` is a pointer to a function that takes the ioctl arguments and resolves it to the intended driver function. For example, `kvm_dev_ioctl` is registered in the `kvm_chardev_ops` table. Have a look at its [definition](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/virt/kvm/kvm_main.c?h=v7.2.12#n5545). A switch-case, that's it.
 
-Similarly, `unlocked_ioctl` is a function pointer to a function that takes the ioctl code and argument and resolves it to the intended driver function.
-
-That's how you define custom system calls.
+That's how we define custom system calls.
 
 # Anonymous FS
 
-If you have already explored an elementary `kvm` guide, you'd know that there are three file descriptors involved here. This is an excerpt from a very famous guide, called [kvm-hello-world](https://github.com/dpw/kvm-hello-world/blob/master/kvm-hello-world.c).
+If you have already explored an elementary `kvm` guide, you'd know that there are three file descriptors involved here. This is an excerpt from a very famous guide, called [*kvm-hello-world*](https://github.com/dpw/kvm-hello-world/blob/master/kvm-hello-world.c).
 
 ```c
 struct vm {
-  int sys_fd;
-  int fd;
+  int   sys_fd;
+  int   fd;
   char *mem;
 };
+
 vm->sys_fd = open("/dev/kvm", O_RDWR);
 vm->fd = ioctl(vm->sys_fd, KVM_CREATE_VM, 0);
 
@@ -1494,31 +1461,21 @@ struct vcpu {
   int fd;
   struct kvm_run *kvm_run;
 };
+
 vcpu->fd = ioctl(vm->fd, KVM_CREATE_VCPU, 0);
 ```
-  - One fd for `/dev/kvm`.
-  - One fd for the `vm`.
-  - One fd for the `vcpu`.
 
-If you recall our understanding of the VFS, we know that a file descriptor is just an index into the file descriptor table, which contains pointers to `struct file` instances. Each `struct file` instance is associated with a `struct inode` instance.
+We know that a file descriptor is just an index in an array of `struct file` pointers, and `struct file` is associated with a `struct inode`.
 
-We are receiving `fd`s here, so it is natural to ask which `struct file` instances they are associated with.
-  - `vm->sys_fd` corresponds to the `struct file` instance of the VFS inode associated with `/dev/kvm`.
-  - What does `vm->fd` and `vcpu->fd` correspond to?
+We are creating three file descriptors here, so it is natural to ask which `struct file` instances they are associated with. `vm->sys_fd` is for `/dev/kvm`. What about `vm->fd` and `vcpu->fd`?
 
-They belong to an anonymous VFS inode. Let's understand them.
+They belong to an anonymous inode. Let's see what that is.
 
 ---
 
-Physical devices and silicon capabilities are a piece of hardware. But in-memory resources, or virtual devices, have no hardware backing them.
-> *Remember, the driver only represents the operations defined on the files, not the resource itself.*
+There is a pseudo-filesystem, called the anonymous filesystem (`anon_inodefs`), which is defined in [root/fs/anon_inodes.c](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/anon_inodes.c?h=v7.2.12). It is completely invisible to the userspace. It is never mounted anywhere.
 
-
-There is a filesystem, called the anonymous filesystem, or `anon_inodefds`, which is a pseudo filesystem. It is completely invisible to the userspace. It is never mounted anywhere. It is defined in [root/fs/anon_inode.c]().
-
-This filesystem only consists of one inode allocated by `anon_inode_init()` during boot. Whenever a subsystem requires a file descriptor to a resource that has no physical backing, it asks this inode to return a fd to it using `anon_inode_getfile()`.
-
-You may ask, "who deals with the `file_operations` table drama?" It is literally passed to `anon_inode_getfile()` as an argument, so as driver's private data. It is literally assigned and that's it.
+This filesystem has only one inode which is allocated by `anon_inode_init()` during boot. Whenever a subsystem requires a file descriptor to a resource that has no backing, it asks this inode to return a fd to it using `anon_inode_getfile()`.
 
 ```c
 static struct file *__anon_inode_getfile(
@@ -1542,6 +1499,6 @@ static struct file *__anon_inode_getfile(
 }
 ```
 
-`alloc_file_pseudo()` is define in [root/fs/file_table.c](). It calls `alloc_file()`,  which calls `file_init_path()`, which initializes this `struct file` instances f_op to the pointer passed by the caller.
+`alloc_file_pseudo()` is define in [*root/fs/file_table.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/file_table.c?h=v7.2.12#n415). It calls `alloc_file()`,  which calls `file_init_path()`, which initializes this `struct file` instance's `f_op` to the pointer passed by the caller.
 
-That's it. The whole drama is resolved instantly.
+That's it.
