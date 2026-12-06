@@ -33,13 +33,15 @@ I prefer long writings, instead of a series of short articles. This is a signifi
 
 5. Structures in the kernel are observed to have two kinds of comments. 1) A huge block of multi-line comment explaining each member before the structure is defined, and 2) comments tied to specific members in a struct. Some comments were useful, others were not. I have removed the comments entirely.
 
-6. Steps 3, 4 and 5 were taken to improve the signal. Formatting the source code and removing the comments doesn't change the implementation. The code is not altered by any means.
+6. When it comes to pointers, I prefer the asterisk to be on the side of the type, instead of the variable name, but the kernel has the opposite. I have changed it to my liking.
 
-7. For all the struct definitions, links to the official [*git.kernel.org*](https://git.kernel.org/) web interface are provided to access the original definitions. All links are accessible to the best of my knowledge. However, a `502 Bad Gateway` error is observed sometimes and it gets resolved automatically on a refresh.
+7. Steps 3, 4 and 5 were taken to improve the signal. Formatting the source code and removing the comments doesn't change the implementation. The code is not altered by any means.
 
-8. This is purely an investigative work. I have used the source code to build this understanding and it is possible that my interpretation of certain details is not how the kernel authors/maintainers perceive them. If my interpretation feels incorrect, I welcome your perspective and corrections.
+8. For all the struct definitions, links to the official [*git.kernel.org*](https://git.kernel.org/) web interface are provided to access the original definitions. All links are accessible to the best of my knowledge. However, a `502 Bad Gateway` error is observed sometimes and it gets resolved automatically on a refresh.
 
-9. While I name this an *exploration (or expedition)*, it is important to understand that it doesn't mirror how I understood it. I have gone astray multiple times. If I mentioned everything in its raw form, it's meaning and worth will be questionable to you. Therefore, it has the exploratory nature but it is still guided by a version of me who has already achieved the objective. Also, it has gone through editorial work which, by design, removes some of the rawness.
+9. This is purely an investigative work. I have used the source code to build this understanding and it is possible that my interpretation of certain details is not how the kernel authors/maintainers perceive them. If my interpretation feels incorrect, I welcome your perspective and corrections.
+
+10. While I name this an *exploration (or expedition)*, it is important to understand that it doesn't mirror how I understood it. I have gone astray multiple times. If I mentioned everything in its raw form, it's meaning and worth will be questionable to you. Therefore, it has the exploratory nature but it is still guided by a version of me who has already achieved the objective. Also, it has gone through editorial work which, by design, removes some of the rawness.
 
 ---
 
@@ -902,7 +904,7 @@ Since `/dev/kvm` is a character device, that's what we will explore.
 
 # Character Devices
 
-The character device registry (`chrdevs`) is defined in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12).
+The character device registry (`chrdevs`) and all the operations on it are defined in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12).
 
 There are two ways in which a driver can request a major number.
   1. Ask a specific major number and allocation would be denied if it is not available. `register_chrdev_region()` is used for this purpose.
@@ -1067,75 +1069,69 @@ The function allocates a zero-initialized instance of `struct probe` on heap and
 
 Its device number (dev) is set to 1 and the range is set to `~0UL`.
 
-Let's understand this sentinel probe.
-
-We know that major 0 is reserved. So, the smallest valid major is 1.
-  - Since the lower bits of `dev` represents the minor number, when major is 1, `dev` is `1 << 20`. i.e. `1,048,576`. Here, the minor number is 0.
-  - Therefore, the smallest possible value of `dev` is 1,048,576. Every valid device number is greater than or equal to 1,048,576.
-
-When the range is set to `~0UL`, it means all 1s.
-
-Every VFS inode will be initialized with a valid `i_rdev`, which will always be greater than or equal to `1,048,576`. Thus, `dev=1` becomes the sentinel node. Because its range is `~0UL`, it will match all the possible minor numbers.
-
-It's highly likely that it doesn't make any sense right now, at least to me. Next we will discuss `kobj_map()`, which will make this clear. We will discuss `base_probe` in `kobj_lookup()`.
+It is unlikely to make sense here, so we will explore it in `kobj_lookup`. That's where it is used; same with `base_probe`.
 
 ### kobj_map()
 
 This function inserts a `struct probe` corresponding to a `struct cdev` in an appropriate linked list.
 
-It is called by `cdev_add()`, defined in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12#n466).
+It is called by `cdev_add()` in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12#n466).
 
 The table below lists the arguments this function takes and the actual arguments passed by `cdev_add()`.
 
 | Argument Expected By `kobj_map()` | Argument Provided By `cdev_add()` | Description | 
 | ---- | ---- | ---- |
-| `struct kobj_map *domain` | `cdev_map` | Pointer to the central registry. |
-| `dev_t dev` | `dev` | The device number. |
+| `struct kobj_map* domain` | `cdev_map` | Pointer to the central registry. |
+| `dev_t dev` | `dev` | The device number (major and base-minor). |
 | `unsigned long range` | `count` | The number of minor numbers this `cdev` covers. |
-| `struct module *module` | `NULL` |
-| `kobj_probe_t *probe` | `exact_match` | More on this below. |
-| `int (*lock)(dev_t, void *)` | `exact_lock` | No need to understand. |
-| `void *data` | `p` | Pointer to the `struct cdev` instance. |
+| `struct module* module` | `NULL` | *Not relevant.* |
+| `kobj_probe_t* probe` | `exact_match` | More on this below. |
+| `int (*lock)(dev_t, void *)` | `exact_lock` | *Not relevant.* |
+| `void* data` | `p` | Pointer to the `struct cdev` instance. |
 
 
-It starts by computing `n`. This is the most confusing thing in my understanding.
+The function starts by computing `n`. It uses `dev` and `range` for this.
 
-`MAJOR(dev)` is defined in [root/include/linux/kdev_t.h](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/kdev_t.h?h=v7.2.12#n10).
+`MAJOR(dev)` is a macro defined in [*root/include/linux/kdev_t.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/kdev_t.h?h=v7.2.12#n10) which is used to extract the major number from a device number.
+
 ```c
 #define MINORBITS	20
 #define MAJOR(dev)	((unsigned int) ((dev) >> MINORBITS))
 ```
 
-It is calculating the major number corresponding to two inputs. `dev` makes sense, but what does `dev + range - 1` mean? For `MAJOR`, both are treated as device numbers.
+The function is calculating the major numbers corresponding to two inputs. `dev` makes sense, but what does `dev + range - 1` imply?
 
-  - `dev` becomes `(major << 20) | minor`. So, `dev + range - 1` would be `(major << 20) | (minor + range - 1)`.
-  - Therefore, `dev + range - 1` gives us the highest possible device number in the given range.
+The minor number in `dev` could be exact if range is 1. Otherwise, it is the base of a contiguous minor range.
 
-If a range is small, `MAJOR(dev)` and `MAJOR(dev + range - 1)` will be equal. But, if a range is large enough that it crosses the current major number boundary, then they will be unequal.
-  - For example, take major 10 and baseminor 1,048,570. The device number would be: 11534330.
-  - If the range is 40, `dev + range - 1` would be 11534376, which corresponds to major 11. So the range is split across two majors, which is what `n` represents.
+Since minor numbers are 20-bit in size, a valid value of range would only have the lower 20 bits set.
 
-The thing that is disturbing here is why a driver would choose a range which splits across two majors? I mean, the driver has all the information to prevent it. It has to pass the `baseminor` and the count of minor numbers. It can simply ensure that the range does not cross the major number boundary.
+When `range-1` is added to `dev`, we are modifying only the lower 20 bits, unless there is a carryover, which means the requested minor range corresponding to the requested major number is not sufficient, so we have to cross the boundary into the next major number. The difference is what being calculated here as `n`.
 
-Fine. For some reason, the driver can request a range which splits across two majors. Why does `kobj_map` allows it? Why it doesn't deny that? I understand that the authors/maintainers are smarter and knowledgeable than me. If they have settled on this design, there is some reason behind it and I just want to know that. Simple.
+For example, take major 10 and baseminor 1,048,570. `dev` would be `11,534,330`. If the range is 40, `dev + range - 1` would be `11,534,376`, which corresponds to major 11. So the range is split across two majors.
 
-Therefore, `n` represents the number of `struct probe` instances that will be inserted in the linked list.
+However, I question the usefulness of this design.
 
-Since there are only 255 linked lists, a value of `n` greater than 255 is resolved to 255.
+  - Why would a driver choose a range that splits across two majors? The driver has all the information to prevent it. It can simply ensure that the `(baseminor + range - 1)` does not cross the major number boundary.
+  - For some reason, the driver did requested a range which splits across two majors. Why does `kobj_map` allows it?
 
-For normal cases, this doesn't seem to be bothersome. It will be simply 1.
+If you ask, "what harm does it cause?" Well, it might not cause any harm, but technically the range is requested under a particular major number, so what's the point of splitting the range across two majors? It should be denied.
 
-For some reason, the major number is called `index`, which doesn't make sense.
-  - If `index` implies a position in an array, then it has to be used directly to subscript into the array. But `MAJOR(dev)` doesn't correspond to an index on itself.
-  - The index is computed as `MAJOR(dev) % 255`, which is what the `for` loop uses as well.
+However, I understand that if the authors/maintainers have settled on this design, there would be some reason behind it, and I would love know that.
 
-Then we allocate `n` units of `struct probe` on heap. Again, for normal cases, this would be 1. Each probe's members are set as per the values provided by `cdev_add()`.
+---
 
-Next we traverse the `kobj_map` instance to find the correct linked list.
+Anyways, `n` represents the number of `struct probe` instances that will be inserted in the linked list. Since there are only 255 linked lists, a value of `n` greater than 255 is resolved to 255.
 
-`p` is rewound `n` times as it is proceeded `n` times by the previous for loop so it was pointing one past the array of `struct probe`(s) created by `kmalloc_obj`. As usual, in the normal case, it will be just 1.
+In normal cases, `n` will be simply 1.
 
-In normal cases, it should be pretty much:
+For some reason, the major number is called `index` here, which doesn't make sense to me.
+> *If index implies a position in an array, then it must be directly subscripted into the array. But the index is computed as `MAJOR(dev) % 255`, which is what the `for` loop uses too.*
+
+Then we allocate `n` units of `struct probe` on heap. Each probe's members are set as per the values provided by `cdev_add()`.
+
+`p` is rewound `n` times, as it is proceeded `n` times by the previous loop, before putting the probes in sorted order. The new probe is always added before the sentinel probe.
+
+In normal cases (`n=1`), it is basically:
 ```c
 struct probe **s = &domain->probes[index % 255];
 
@@ -1146,77 +1142,89 @@ p->next = *s;
 *s = p;
 ```
 
-It's a classic loop to maintain a sorted linked list. In any case, the new probe is inserted before the sentinel probe.
-
-And it is done.
-
 ### kobj_unmap()
 
 It is called by `cdev_unmap()`.
 
-It starts with the same calculation of `n` and extraction of the major number in `index`. In normal cases, the outer `for` loop is a single iteration.
+It starts with the same calculation of `n` and extracts the major number in `index`.
 
-We identify the linked list and traverse it to find the probe we want to remove. That probe that has the matching device number and range is unlinked from the list and a pointer to it is noted in `found`. We break out of the loop and `kfree()` is called to free the memory.
+The outer loop runs for `n` times, i.e. the count of major numbers. The inner loop identifies the linked list corresponding to the current major number. The matching probe is found, unlinked from the list, and a pointer to it is cached.
+
+A `found` pointer is used instead of breaking out directly because `kmalloc_objs` has allocated an array of `n` `struct probes` objects. A pointer to the first `probe` is cached and rest of the `probes` are found and unlinked from other lists. In the end, `kfree` is called once for the entire `probe` array.
+> *Don't worry about how the kernel knows how many `struct probes` are there to free. `kmalloc`/`kfree` are interface to the Linux kernel's SLUB allocator, which maintains this information.*
 
 ### kobj_lookup()
 
-It is called by `chrdev_open()` every time the VFS inode corresponding to a character device file is opened.
+It is called by `chrdev_open()`.
 
 It starts by declaring three variables.
   - Pointers to `struct kobject` and `struct probe`.
-  - A variable whose name is a little confusing, `best`, which is initialized to all 1s (`~0UL`).
+  - A variable with a confusing name, `best`, is initialized to all 1s (`~0UL`).
 
-Now the code is declared before `retry` label. We will explore this soon.
+The rest of the code is under a `retry` label. We will explore this shortly.
 
-Now we start by identifying the linked list and starting with its first node.
+We identify the linked list and start traversing with its first node.
 
-We create three more variables which resemble the `struct probe` fields. Next comes the actual logic that determines whether a `struct probe` is a match to the provided value of `dev`.
+We create three more variables which resemble the fields in `struct probe`. Next comes actual logic that determines whether a `probe` is a match.
 
 ```c
+// Condition 1
 if (p->dev > dev || p->dev + p->range - 1 < dev)
   continue;
 ```
-  - As we have discussed in `kobj_map_init()`, a valid value of `dev` is greater than or equal to 1,048,576.
-  - Consider this question: "***what has to be true for an input `dev` to match a particular `struct probe`?***"
-  - For an input `dev`, it strictly contains a major and a minor number. No baseminor or stuff. The `dev` for a `struct probe`, on the other hand, contains a major number and a baseminor.
-  - For an input `dev` to match a `struct probe`, it must be in the range: `[p->dev, p->dev + range -1]`. The condition above, on the other hand, is strictly checking if an input `dev` is outside of this range. Is it?
-    - `dev` must be greater than or equal to `p->dev` to fall in its range, not less than it.
-    - `dev` must be less than or equal to `p->dev + range -1` to fall in its range, not greater than it.
-  - Therefore, this condition implies that if an input `dev` is not in the range of the current probe, move to the next iteration.
-  - Suppose the whole linked list is traversed and we are on the sentinel probe now. Does this condition still hold? Let's check.
-    - `dev` must be greater than `p->dev` to be in the range. A valid `dev` is a decent non-zero value, while the `p->dev` of a sentinel probe is 1. That means, this condition will be false.
-    - `dev` must be less than `p->dev + range -1` to fall in its range. Now evaluate the expression. It is obvious to think that `1 || 2**20` will be `2**20`, and any valid `dev` (except the first one) could be greater than it. However, remember that `p->range`, while representing a 20-bit value, is not in a 20 bit container. It is inside a 64-bit container, with all bits 1. The expression is effectively `p->range < dev`, which is always going to be false because `dev` has the lowest bit set, while `p->range` has all the bits set.
-  - Therefore, if this `if` executes, the `probe` is not a match.
 
-For valid probes, the second `if` will always be false. Even if the probe reserves the whole 20-bit space, it will still be magnitudes small than `~0UL`. And the range can not be set more than 20-bits. If it is set so, it is the sentinel probe.
+Consider this question: "***what has to be true for an input `dev` to match a particular `probe`?***"
+  - A `dev` has a major number and a minor number. A `probe` has a major number, a baseminor, and a range.
+  - To match a `probe`, `dev` must be in range of `probe`. That is, the major numbers must be equal and the minor number should be in `[baseminor, baseminor + range -1]`.
+  - Mathematically, it is 
+    ```c
+    (input_dev >= probe_dev) && \
+    (input_dev <= (probe_dev + probe_range - 1))
+    ```
+    In terms of the variables available here:
+    ```c
+    (dev >= p->dev) && \
+    (dev <= (p->dev + range - 1))
+    ```
+  - If you notice, the condition in `kobj_lookup()` is checking the inverse of it, i.e. a `dev` is outside the range of a `probe`, in which case, we simply move on to the next iteration.
 
-We will get back to the second if block soon. The third one is not interesting for us, so we will leave it.
+When the whole linked list is traversed, and we are on the sentinel probe, the condition must evaluate to false. Let's see if it can.
+  - As discussed earlier, the `dev` of a sentinel `probe` is `1`. Every valid `dev` is `>= 1,048,576`. So first condition will fail.
+  - The maximum value a valid `dev` could have is `4,294,967,295`. `p->dev + p->range - 1`, on the other hand, is a 64-bit unsigned value with all bits set to 1. In no scenario a valid `dev` is going be greater than this. So the second condition will fail as well.
 
-So, if the first `if` has passed, either have found a matching probe, or the sentinel probe. Either way, we move forward. We extract `owner`, `data` and `probe` in locally reserved variables.
+Therefore, this condition is compile-true for the sentinel probe.
 
-Then we call the `probe` function with device, the index and some `void` data. Check if `kobj` is not `NULL`, and return `kobj`. Otherwise, we jump to `retry` label with `goto` and repeat the same thing.
+That's why `range` in `struct probe` is an `unsigned long` value. I hope the sentinel probes are clear now.
+
+---
+
+```c
+// Condition 2
+if (p->range - 1 >= best)
+  break;
+```
+
+Since `best` is all 1s, it will always fail for valid probes. However, this condition has more business, and we will revisit it shortly.
+
+The third `if` don't have anything useful for us, so it is skipped.
+
+---
+
+Therefore, if the first `if` has passed, we have either found a matching probe, or the sentinel probe. Either way, we move forward.
+
+We extract `owner`, `data` and `probe` in locally reserved variables, followed by calling the `probe` function. The return value is a `struct kobject*`, so we check if `kobj` is not `NULL`, and return `kobj`. Otherwise, we jump back to `retry` and repeat the same thing.
+> *More on this below.*
 
 ---
 
 `kobj_probe_t` is defined in [*root/include/linux/kobj_map.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/kobj_map.h?h=v7.2.12).
-
-```c
-typedef struct kobject *kobj_probe_t(dev_t, int *, void *);
-```
-
-I am more tuned to the asterisk being on the left side. When it is on the right side, it confuses me.
 ```c
 typedef struct kobject* kobj_probe_t(dev_t, int *, void *);
 ```
 
-`kobj_probe_t` is an alias to a function that takes 3 arguments and returns a pointer to a `struct kobject` instance.
-> *It is a function type, basically.*
+`kobj_probe_t` is an alias to a function type that takes 3 arguments and returns a pointer to a `struct kobject` instance.
 
-`kobj_probe_t *probe` declares `probe` as pointer to `kobj_probe_t` function.
-
----
-
-If we open `char_dev.c`, we can find two functions with `strut kobject*` as their type. Both are fairly simple.
+In `char_dev.c`, we can find two functions with `strut kobject*` as their type. Both are fairly simple.
 ```c
 static struct kobject*
 exact_match(dev_t dev, int *part, void *data)
@@ -1236,41 +1244,36 @@ base_probe(dev_t dev, int *part, void *data)
 }
 ```
 
-When `kobj_map()` is called by `cdev_add()`, it passes `exact_match()` as the `probe` function argument required by `kobj_map()`. Therefore, every non-sentinel `struct probe` has its `probe` function pointer pointing to this `exact_match()` function. For sentinel probes, the `probe` function pointer points to the `base_probe()` function.
+When `kobj_map()` is called by `cdev_add()`, it passes `exact_match()` as the `probe` function argument required by `kobj_map()`. Therefore, every non-sentinel `struct probe` has its `probe` function pointer pointing to the `exact_match()` function. For sentinel probes, it points to the `base_probe()` function.
 
 If the matched probe is not the sentinel probe, `exact_match` is called and the pointer to the `struct kobject` instance inside the `struct cdev` instance is extracted and returned. A pointer to the `struct cdev` instance associated with the device is stored in `p->data` is passed to it. Remember, `kobj_map` was used by block devices as well, which explains why `data` is of the type `void*`. Later on, `chrdev_open()` operates on it, which we will discuss shortly.
 
-If it was the sentinel probe, then `base_probe` is called, which calls `request_module()`.
+If it was the sentinel probe, then `base_probe` is called, which calls `request_module()` and initiates dynamic driver loading. The driver is loaded and executed to create the device(s). After this, `cdev_map` is updated to include the device(s).
+> *You might notice what `*index` is doing here. Both the probe functions expect it and none of them use it. I don't know why!*
 
-You might wonder what is `*index`. Both the probe functions expect itt and none of it actually use it. So I don't know what's the point of it. Let's ignore that for now.
+`request_module()` may or may not succeed. Regardless of that, `NULL` is returned to indicate that the sentinel probe has tried loading the module and we can go the lookup again. That's why the `retry` label exists.
 
-In case of the sentinel probe, `request_module()` is called, which initiates the process of loading the relevant kernel module. We don't have to understand how it does it.
-
-`request_module()` can succeed, or fail. Regardless of that, `NULL` is returned to indicate the sentinel probe has tried loading the module and we can go retry the lookup.
-
-Loading a module doesn't only means loading it in the memory. It has to be initialized. When the module initializes itself, it sets up the relevant device representations in memory and updated `cdev_map`. If the module was loaded successfully and no error occurred while updating the `cdev_map`, the entry we were looking for is now present in the `cdev_map`. And `kobj_lookup()` will now succeed, so a retry is triggered with the help of `goto`.
-
-This time, when the fn reaches the second if block, it will fail it, regardless of the module was loaded or not. How?
+This time, when the fn reaches the second if block, it will fail, regardless of the module was loaded or not.
   - `best` was initialized with `~0UL` and it was reduced by 1 in the previous attempt. If module loading succeeded, the current probe is a non-sentinel probe. Even if all the 20 bits of the range are set, it is still magnitudes smaller than `~0UL`.
   - If module loading failed, p->range would be `~0UL` as it is the sentinel node, and subtracting one would make it the same as `best`, which indicates that we have already tried module loading, which has failed, so exit now.
 
-That's how a valid probe is searched. Now let's read char_dev.c. There are lots of them, which is obvious as they represent the whole lifecycle of it, but we don't need that much depth.
+That's how a valid probe is searched.
 
-----
+Let's read `char_dev.c` now. There are lots of functions, which is obvious as they represent the whole lifecycle of a character device, but we don't need all of them.
 
 ### cdev_init()
 
-It takes a pointer to the `struct cdev` in the composite device struct. It iniatlizes all the members to zero.
-  - Initializes the inode list head.
+It takes a pointer to the `struct cdev` instance in the entity struct. It initializes all the members to zero.
+  - Initializes the inode list head. *More on this later.*
   - Initializes the kobject.
   - Sets its file pointer to the table of file operations passed by the driver.
 
 ### cdev_alloc()
 
-We know that `struct cdev` could be embedded directly in the composite device struct, or could be allocated on heap when a case requires it. This function is used for that purpose.
+We know that `struct cdev` could be embedded directly in the entity struct, or allocated separately when a case requires it. This function is used for that purpose.
 > *We will see where it is used later.*
 
-It allocates one on heap (`kzalloc_obj`, so zero-initialized), initializes its list head and kobject, and returns a pointer to it.
+It allocates one `struct cdev` with `kzalloc_obj`, so zero-initialized, initializes its list head and kobject, and returns a pointer to it.
 
 ### chrdev_open()
 
