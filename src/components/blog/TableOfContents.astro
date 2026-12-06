@@ -21,17 +21,25 @@ const hasActions = Boolean(url || githubUrl);
 const tocHeadings = headings.filter((h) => h.depth >= 1 && h.depth <= 3);
 const minDepth = tocHeadings.length > 0 ? Math.min(...tocHeadings.map((h) => h.depth)) : 1;
 
-interface TocGroup {
-  parent: MarkdownHeading;
-  children: MarkdownHeading[];
+interface TocNode {
+  heading: MarkdownHeading;
+  children: TocNode[];
 }
 
-const groups: TocGroup[] = [];
+const groups: TocNode[] = [];
 for (const h of tocHeadings) {
   if (h.depth === minDepth || groups.length === 0) {
-    groups.push({ parent: h, children: [] });
+    groups.push({ heading: h, children: [] });
+  } else if (h.depth === minDepth + 1) {
+    groups[groups.length - 1]!.children.push({ heading: h, children: [] });
   } else {
-    groups[groups.length - 1]!.children.push(h);
+    const parentH1 = groups[groups.length - 1]!;
+    const lastH2 = parentH1.children[parentH1.children.length - 1];
+    if (lastH2) {
+      lastH2.children.push({ heading: h, children: [] });
+    } else {
+      parentH1.children.push({ heading: h, children: [] });
+    }
   }
 }
 ---
@@ -109,17 +117,30 @@ for (const h of tocHeadings) {
           <ul class="toc-list">
             {groups.map((group) => (
               <li class="toc-group" data-expanded="false">
-                <a class="toc-link" href={`#${group.parent.slug}`} data-toc-slug={group.parent.slug}>
-                  {group.parent.text}
+                <a class="toc-link" href={`#${group.heading.slug}`} data-toc-slug={group.heading.slug}>
+                  {group.heading.text}
                 </a>
                 {group.children.length > 0 && (
                   <div class="toc-sublist-wrap">
                     <ul class="toc-sublist">
-                      {group.children.map((child) => (
-                        <li class="toc-item" data-depth={child.depth - minDepth}>
-                          <a class="toc-link" href={`#${child.slug}`} data-toc-slug={child.slug}>
-                            {child.text}
+                      {group.children.map((sub) => (
+                        <li class="toc-group toc-item" data-depth={sub.heading.depth - minDepth} data-expanded="false">
+                          <a class="toc-link" href={`#${sub.heading.slug}`} data-toc-slug={sub.heading.slug}>
+                            {sub.heading.text}
                           </a>
+                          {sub.children.length > 0 && (
+                            <div class="toc-sublist-wrap">
+                              <ul class="toc-sublist">
+                                {sub.children.map((leaf) => (
+                                  <li class="toc-item" data-depth={leaf.heading.depth - minDepth}>
+                                    <a class="toc-link" href={`#${leaf.heading.slug}`} data-toc-slug={leaf.heading.slug}>
+                                      {leaf.heading.text}
+                                    </a>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
                         </li>
                       ))}
                     </ul>
@@ -432,10 +453,14 @@ for (const h of tocHeadings) {
       });
 
       if (activeLink && sidebar) {
-        const activeGroup = (activeLink as HTMLAnchorElement).closest(".toc-group");
         sidebar.querySelectorAll<HTMLElement>(".toc-group").forEach((group) => {
-          group.setAttribute("data-expanded", group === activeGroup ? "true" : "false");
+          group.setAttribute("data-expanded", "false");
         });
+        let group: HTMLElement | null = (activeLink as HTMLAnchorElement).closest(".toc-group");
+        while (group) {
+          group.setAttribute("data-expanded", "true");
+          group = group.parentElement?.closest<HTMLElement>(".toc-group") ?? null;
+        }
 
         const sidebarRect = sidebar.getBoundingClientRect();
         const linkRect = (activeLink as HTMLAnchorElement).getBoundingClientRect();
