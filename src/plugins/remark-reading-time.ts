@@ -61,9 +61,15 @@ export function remarkReadingTime() {
 
       if (skipDepth !== null) continue;
 
-      if (node.type === "code" && typeof node.meta === "string" && CODE_NO_READ_TIME_RE.test(node.meta)) {
-        node.meta = node.meta.replace(CODE_NO_READ_TIME_RE, "").trim() || null;
-        continue;
+      if (node.type === "code") {
+        if (typeof node.lang === "string" && CODE_NO_READ_TIME_RE.test(node.lang)) {
+          node.lang = null;
+          continue;
+        }
+        if (typeof node.meta === "string" && CODE_NO_READ_TIME_RE.test(node.meta)) {
+          node.meta = node.meta.replace(CODE_NO_READ_TIME_RE, "").trim() || null;
+          continue;
+        }
       }
 
       included.push(node);
