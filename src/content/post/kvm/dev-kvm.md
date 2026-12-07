@@ -165,20 +165,15 @@ In case of text/binary files, we have bytes that reside on a storage device. We 
 
 If we consider the storage device a resource, then "bytes on the disk" is a particular entity with a set of operations defined on it.
 
-There can be multiple such entities. The resource can keep these entities private, or make them available to the rest of the system.
+There can be multiple such entities, and they could be registered under different filesystems.
+  - This is particularly important for complex resources with a wide range of attributes. For example, a storage device can't work without "power", but the userspace has no business with "power management".
+  - The ability to define different types of entities, each of which maps to a particular set of attributes, allows the driver to expose only the selected attributes of the resource.
 
-If the resource wants its entities to be available to the rest of the system, it has to register them with a filesystem recognized by the VFS.
+The resource's driver could keep these entities private, or make them available to the rest of the system. If the driver decides to make an entity available to the rest of the system, it has to register it with a filesystem recognized by the VFS.
 
 When a caller, let's say, a userspace application, requests an operation on an entity, the VFS looks up the entity's VFS record and invokes the function registered by the resource for that operation.
 
 ---
-
-A storage device has a lot of attributes, each of which requires equal attention for the device to function properly. Take "power management", for example. A storage device can't operate without power, but does the userspace have any business with this attribute? No.
-
-A complex resource could have a large variety of attributes, many of which have no business in the userspace. The ability to define different types of entities, each of which maps to a particular set of attributes, allows a resource to expose its attributes selectively.
-
-  - Each type of entity would have a defined set of operations.
-  - Different types of entities could be registered under different filesystems.
 
 Therefore, the model becomes:
 
@@ -195,11 +190,9 @@ Entities        e1  e2  e3  e4    e1  e2  e3  e4      e1  e2  e3  e4
 VFS Record      v1  v2                v3  v4
 ```
 
-The entities that have a VFS record are available to the rest of the system through the VFS, while the entities that don't have a VFS record remain private to the kernel.
+> *The entities that have a VFS record are available to the rest of the system through the VFS, while the entities that don't have a VFS record remain private to the kernel.*
 
----
-
-Therefore, we have a resource that defines one or more types of entities, each with a specific set of operations to access and modify them.
+Therefore, we have a resource whose software representation could be divided into one or more entities, each with a defined set of operations to access and modify them.
 
 If the resource makes its entities accessible to the rest of the system, through the VFS, an entity's representation in the VFS is what a file is.
 
@@ -370,7 +363,7 @@ Reading these directory files from disk every time we navigate a path would be v
 
 ## An Entry In A Directory File
 
-An entry in a directory file is represented by `struct dentry`, which stands for "directory entry".
+An entry in a directory file is represented by `struct dentry`, which stands for "directory entry". Just like inodes, they are also local to a filesystem.
 
 **Note: Only 5/16 members are relevant to us. The complete structure can be accessed at [*root/include/linux/dcache.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/dcache.h?h=v7.2.12#n93).**
 
@@ -699,16 +692,15 @@ It's time to explore the resource that creates these entities and operations tab
 The resource could be broadly classified into three categories: '***physical***', '***silicon***', and '***virtual***'.
 
   1. Storage hardware, or a keyboard-mouse pair, is a physical resource.
-  2. A capability in the CPU Silicon, like virtualization in x86 processors, is a silicon resource.
-  3. A software construct running entirely in the kernel space is a virtual resource.
+  2. A capability in the CPU Silicon, like VMX in x86 processors, is a silicon resource.
+  3. A software construct running entirely in the kernel space is a virtual or pseudo resource.
 
----
+As discussed, a resource's software representation could be divided into one or more entities, each with a defined set of operations, by its driver.
 
-Normally a "device" is associated with physical hardware, something that can be touched, like a mouse, or a keyboard. However, the concept of "device" is much broader, just like files are more than "bytes on a disk".
-
-From the perspective of the kernel, an entity along with its representation in the device model is what a device is. Because a resource can organize its attributes across multiple entities, there can be multiple devices for a single resource.
+From the perspective of the kernel, an entity along with its representation in the device model is what a "***device***" is, and that device's representation in the VFS is what a "***device file***" is.
 
 For example, I have a wireless mouse attached to this system. It's a single resource, but its representation is divided across two "devices".
+
 ```bash {no-read-time}
 → ls -la /dev/input/by-id/*mouse*
 lrwxrwxrwx 1 root root 9 Dec  5 07:43 /dev/input/by-id/usb-MOSART_Semi._2.4G_RF_Keyboard___Mouse-if01-event-mouse -> ../event7
@@ -719,7 +711,7 @@ lrwxrwxrwx 1 root root 9 Dec  5 07:43 /dev/input/by-id/usb-MOSART_Semi._2.4G_RF_
 /sys/devices/pci0000:00/0000:00:14.0/usb1/1-2/1-2:1.1/0003:3938:1032.0003/input/input9
 ```
 
-The VMX capabilities, on the other hand, are represented by a single entity struct, called `struct miscdevice`, which we will explore later.
+The VMX capabilities, on the other hand, are represented by a single entity struct, called `struct miscdevice`, that's why there is only one device file for them, i.e. `/dev/kvm`.
 
 ---
 
@@ -745,56 +737,82 @@ Below is a description of these fields.
 
 If you look at the full definition of `struct device`, you will notice that most of the fields are related to IOMMU, DMA, power management and bus, which are primarily relevant to physical resources. A resource that is entirely software-defined has no business with them, but it is the tax you have to pay to be exposed as a device.
 
+*Throughout this text, we will use the term "device" to represent the entity struct and it's `struct device` together.*
+
 ---
 
-That's how a resource is represented in software. The next step is to export it to the userspace.
+That's how a resource is represented in software. The next step is to expose it to the userspace.
 
-# Exporting a Device to Userspace
+# Exposing a Device to the Userspace
 
-`devtmpfs` is a pseudo (RAM-only) filesystem, designed to manage the VFS specific state for an entity struct. It is mounted at the `/dev` directory.
-> *We do not need to understand what mounting a filesystem means.*
+To expose a device to the userspace via VFS, the driver has to create a VFS record for it. Since inodes/dentries are local to a filesystem, we need a filesystem that is designed for devices only.
+
+`devtmpfs` is a pseudo (RAM-only) filesystem, designed to manage the VFS specific state for a device. It is mounted at the `/dev` directory.
+> *We need not to understand what mounting a filesystem means.*
 > 
 > *Just remember that the inodes and dentries associated with all the entities exposed to the userspace are present in the `/dev` directory file.*
 
 The kernel provides two ways to create the inode/dentry for a device.
 
-  1. Load the driver, create the device(s) and the corresponding inodes and dentries. The inode is not connected with the device until the first session is created. This is done using `modprobe`.
-  2. Create only the inode/dentry and defer the rest until the first session is opened with the inode. This is done using `mknod`.
+  1. Load the driver, create the device(s) and the corresponding inodes and dentries. The inode is not connected with the device until the first session is created.
+  2. Create only the inode/dentry and defer the rest until the first session is opened with the inode.
 
-When a driver is built into the kernel binary (`vmlinux`), it already exists in the memory.
+Let's understand them.
 
-  - When a physical resource is detected, the corresponding driver in memory is invoked and the devices and the associated inodes/dentries are created. This could happen either at boot time or while the system is running.
-  - For pseudo/silicon resources, the kernel has a statically compiled list of drivers that need to be loaded during the boot time.
+## The Design
 
-When a driver is compiled as a kernel module (`.ko`), it is not loaded until the need for it arises.
-  - When a physical resource is detected whose driver is not already in memory, the kernel checks if it is compiled as a kernel module, and if it is available, it loads it.
-  - A pseudo/silicon resource can't be detected like this. Therefore, the kernel creates their inodes/dentries during the boot time using `mknod`. When a session is created with the inode, that becomes the trigger for the driver to load and create the device(s).
+When a driver is built into the kernel binary, it already exists in memory. When a driver is compiled as a kernel module (`.ko`), it rests on the storage hardware and loaded on-demand.
 
-`modprobe` can also be used to trigger the process, instead of creating inodes/dentries during boot. However, `modprobe` requires root privileges, but inserting a wireless mouse doesn't. `mknod` requires root privileges as well, but the boot process already has them, and opening these statically created inodes during runtime doesn't require root privileges. That's why `mknod` is preferred for drivers that are compiled as external modules.
+At boot time, physical and silicon resources are detected, the corresponding drivers are invoked and the associated devices, inodes and dentries are created. The inode is not linked with the device until the first session is opened.
 
-When a programmer writes a driver, they can use either of the methods, as they generally have root privileges in their environment.
+The kernel also has a statically compiled list of kernel modules to load during boot time. It includes drivers for software-defined resources, like `/dev/null` and `/dev/zero`, as they have no other means of discovery at boot time.
+
+When the system is running and a physical resource is detected whose driver is not in memory, the kernel checks its list of compiled kernel modules, and loads it if it is present.
+
+A software-defined resource can't be physically plugged into the system. To detect them while the system is running, the kernel provides the `mknod` utility. It creates an inode/dentry for a device that doesn't exist at the moment.
+
+  - For known pseudo devices, the inode/dentry is created at boot time. For custom pseudo devices, the programmer has to create it themselves using `mknod` with root privileges, or update the kernel's static list using `depmod`.
+  - Opening a session becomes the equivalent of "plugging a physical resource into the system". It triggers driver loading and device creation.
+
+The kernel also has `modprobe`, which is essentially the first mechanism.
+
+The difference between `mknod` and `modprobe` is that the boot process already has root privileges and if `mknod` is run at that time, we get an equivalent of "plugging a resource into the system", as plugging an external mouse doesn't require root privileges.
+
+Using `mknod` while the system is running doesn't offer much of a benefit over `modprobe`, as both require root privileges.
 
 ---
 
-There are two questions in the ideas above.
-  1. In the first method, the inode is not linked with the device. So how the kernel will search the device (entity struct) corresponding to an inode?
-  2. When the inode/dentry is created statically, how the kernel will locate the driver (and load it if not already) and the specific entity struct created by that driver?
+There are a few question marks.
 
-We need a token of some sort to identify the driver and a particular entity struct created by it.
-  - When the inode is created after the device, basically any unique token could be used, as the inode is simply give that token.
-  - However, when the inode is generated first, the token has to be fixed, otherwise, we won't be able to find the driver and the entity struct.
+In the first method,
+  - why the inode to device connection is deferred?
+  - how will the kernel locate the associated device later?
 
-If the driver is already loaded, we only have to find the device. But if the driver isn't loaded, we have to locate and load the driver, execute it so the device can be created, followed by returning a pointer to the device.
+In the second method,
+  - does the driver create only the device associated with this inode, or all the devices it is programmed to create? how the device associated with this inode will be located?
+  - how will the kernel locate the driver?
 
-Organizing the search at two levels allow us to fasten the lookup, instead of traversing a flat registry.
-> VET THIS.
+Answers to the other three questions exist, while the first question remains unanswered.
 
-Therefore, both the driver and the device need a unique token, respectively.
+---
 
-Next, we need a registry of registered tokens and the corresponding devices. But there are different entity structures, so how the registry is supposed to point to them? We need a common pointer.
+We need two tokens, one to identify the driver and another to identify a particular device created by it.
+  - When the inode is created after the device (method-1), basically any unique token could be used, as the inode is simply give that token.
+  - However, when the inode is generated first (method-2), the token has to be fixed, otherwise, we won't be able to find the associated driver and device.
 
-  - A typed pointer to the entity is not possible.
+We need a registry of devices exposed via the VFS. We would traverse this registry to find the device with the matching token. If there is none, the device doesn't exist yet, and we have to load the driver.
+
+  - The kernel maintains a static table, called `/lib/modules/$(uname -r)/modules.alias`, which is generated by `depmod`. It maps driver names with static identities, like the vendor/product IDs in physical resources, or the tokens that we are discussing here.
+  - This table is used to locate the driver corresponding to the token in the inode and the driver is loaded.
+
+We can only attempt to load a driver. It is possible that the driver was never compiled as a module, or we incurred an issue due to which module loading failed.
+
+After this attempt, the registry is searched again. If the driver was executed successfully, we will find the device we need. Otherwise, the failure is reported.
+
+If the device is found, we return a pointer to it. However, the registry is supposed to point to the device when there are different entity structures?
+
   - A `void*` can not be used because it lacks type information, which is required to extract the `file_operations` table pointer from the entity struct.
+  - We need a typed pointer that is common across all the entity structures.
 
 If we can get a stable anchor inside the entity struct, we can put the token pair, `file_operations` pointer and other stuff important for the userspace inside it. This way, the userspace can only access the fields it needs, the registry gets a pointer to the entity, and `offsetof()` could be used by the driver to obtain the pointer to the entity struct when it is given this pointer (anchor).
 
