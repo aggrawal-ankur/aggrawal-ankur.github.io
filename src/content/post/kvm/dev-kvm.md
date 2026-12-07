@@ -934,15 +934,12 @@ idx = (major % CHRDEV_MAJOR_HASH_SIZE)
 
 The device number (`dev_t`) and the `file_operations` table reference are packed into a `struct cdev` instance.
 
-It is defined in [*root/include/linux/cdev.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/cdev.h?h=v7.2.12) and no member is omitted here.
+**Note: Only 4/6 members are relevant to us. The complete struct can be accessed at [*root/include/linux/cdev.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/cdev.h?h=v7.2.12).**
 
 ```c {no-read-time}
 struct cdev {
   struct kobject kobj;
-  struct module *owner;
-
   const struct file_operations *ops;
-  struct list_head list;
 
   dev_t dev;
   unsigned int count;
@@ -955,9 +952,8 @@ Below is a description of the relevant fields.
 | -----   | ----------- |
 | `kobj`  | Used in reference counting. |
 | `ops`   | The driver's function pointer table for the entity. |
-| `list`  | Linked list tracking all inodes pointing to this device (used to purge them if the device unplugs). |
 | `dev`   | The device number. |
-| `count` | The number of consecutive minor numbers this `cdev` instance is responsible for handling. |
+| `count` | The number of consecutive minor numbers this `cdev` instance handles. |
 
 
 As per the discussion, the anchor is one per entity struct, so what is `count` doing here?
@@ -995,44 +991,42 @@ struct kobj_map {
 ```
 > *2 members in `struct probe` are omitted here.*
 
-`kobj_map` declares an array of pointers to `struct probe` linked lists. It is initialized on the heap by `kobj_map_init()`. `cdev_map`, which is the pointer to it, is declared on static storage.
+`kobj_map` declares an array of pointers to `struct probe` linked lists.
 
 | Field   | Description |
 | -----   | ----------- |
-| `next`  | Points to the next `struct probe` in the linked list. |
-| `dev`   | The device number (major and baseminor pair). |
+| `next`  | Pointer to the next `struct probe` in a linked list. |
+| `dev`   | The device number. |
 | `range` | The number of consecutive minor numbers this `probe` covers. |
 | `get`   | The function pointer used to look up the actual device. *More on this later.* |
 | `data`  | Pointer to the actual device data, i.e. `struct cdev` for character devices. |
 
 
 > *`data` is of type `void*`, which is probably because it was used by both character and block devices.*
+> 
+> *Why `range` is a 64-bit unsigned value, when minor numbers are 20-bit only and we have a unsigned 32-bit container, is discussed later.*
 
-Why `range` is a 64-bit unsigned value, when minor numbers are 20-bit only and we have a unsigned 32-bit container? It is discussed later.
-
-`kobj_map` is quite similar to `chrdevs`. Both declare an array of 255 pointers, each pointing to the head of a linked list that are populated using `(major % 255)`.
+`kobj_map` is quite similar to `chrdevs`. Both declare an array of 255 pointers, each pointing to the head of a linked list that is populated using `(major % 255)`.
 
 ---
 
-To understand this registry, we have to understand `kobj_map`. There are four operations defined on it. I recommend opening [*root/drivers/base/map.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/base/map.c?h=v7.2.12) and walk along.
+To understand this registry, we have to understand `kobj_map`. There are four operations defined on it. I recommend you to open [*root/drivers/base/map.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/base/map.c?h=v7.2.12) and walk along.
 
 ### kobj_map_init()
 
-It is called by `chrdev_init()` in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12#n671). It allocates a `kobj_map` instance on heap and returns a pointer to it, which is stored in `cdev_map`.
+It allocates a zero-initialized instance of `kobj_map` on heap and returns a pointer to it, which is stored in `cdev_map`.
 
-The function allocates a zero-initialized instance of `struct probe` on heap and every every linked list points to it. This is the sentinel probe, responsible to load a driver on demand.
+Then it allocates a zero-initialized instance of `struct probe` on heap and every every linked list is made to point to it. This is the sentinel probe, responsible for initiating on-demand driver loading. Its device number is set to `1` and the range is set to `~0UL`.
 
-Its device number (dev) is set to 1 and the range is set to `~0UL`.
+It is unlikely to make sense here, so we will explore the sentinel probe, along with `base_probe`, in `kobj_lookup`. That's where they are used.
 
-It is unlikely to make sense here, so we will explore it in `kobj_lookup`. That's where it is used; same with `base_probe`.
+It is called by `chrdev_init()` in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12#n671).
 
 ### kobj_map()
 
-This function inserts a `struct probe` corresponding to a `struct cdev` in an appropriate linked list.
+This function inserts a `struct probe` corresponding to a `struct cdev` in the registry. It is called by `cdev_add()` in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12#n466).
 
-It is called by `cdev_add()` in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12#n466).
-
-The table below lists the arguments this function takes and the actual arguments passed by `cdev_add()`.
+The table below lists the arguments this function expects and the actual arguments passed by `cdev_add()`.
 
 | Argument Expected By `kobj_map()` | Argument Provided By `cdev_add()` | Description | 
 | ---- | ---- | ---- |
@@ -1045,39 +1039,52 @@ The table below lists the arguments this function takes and the actual arguments
 | `void* data` | `p` | Pointer to the `struct cdev` instance. |
 
 
-The function starts by computing `n`. It uses `dev` and `range` for this.
+Let's understand this function.
+
+---
 
 `MAJOR(dev)` is a macro defined in [*root/include/linux/kdev_t.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/kdev_t.h?h=v7.2.12#n10) which is used to extract the major number from a device number.
 
 ```c
-#define MINORBITS	20
-#define MAJOR(dev)	((unsigned int) ((dev) >> MINORBITS))
+#define MINORBITS    20
+#define MAJOR(dev) ((unsigned int) ((dev) >> MINORBITS))
 ```
 
-The function is calculating the major numbers corresponding to two inputs. `dev` makes sense, but what does `dev + range - 1` imply?
+The function starts with computing `n`, which is a difference of two major numbers. `dev` makes sense, but what does `dev + range - 1` imply?
 
-The minor number in `dev` could be exact if range is 1. Otherwise, it is the base of a contiguous minor range.
+  - The minor number in `dev` is exact, if range is 1. Otherwise, it is the base of a contiguous minor range.
+  - Since minor numbers are 20-bit in size, a valid value of range would only have the lower 20 bits set.
+  - When `range-1` is added to `dev`, we are modifying only the lower 20 bits in `dev`, unless there is a carryover, which means the requested minor range doesn't fit in the requested major number, so we have to cross the boundary into the next major number.
+  - Take major 10 and baseminor 1,048,570, as an example. `dev` would be `11,534,330`. If the range is 40, `dev + range - 1` would be `11,534,376`, which corresponds to major 11. So the range is split across two majors.
 
-Since minor numbers are 20-bit in size, a valid value of range would only have the lower 20 bits set.
+Because one `struct probe` corresponds to one major number, `n` is calculating how many `struct probe` are required.
 
-When `range-1` is added to `dev`, we are modifying only the lower 20 bits, unless there is a carryover, which means the requested minor range corresponding to the requested major number is not sufficient, so we have to cross the boundary into the next major number. The difference is what being calculated here as `n`.
+While the logic is sound, its usefulness is questionable.
 
-For example, take major 10 and baseminor 1,048,570. `dev` would be `11,534,330`. If the range is 40, `dev + range - 1` would be `11,534,376`, which corresponds to major 11. So the range is split across two majors.
-
-However, I question the usefulness of this design.
-
-  - Why would a driver choose a range that splits across two majors? The driver has all the information to prevent it. It can simply ensure that the `(baseminor + range - 1)` does not cross the major number boundary.
+  - Why a driver would choose a range that splits across two majors? The driver has all the information to prevent it. It can simply ensure that the `(baseminor + range - 1)` does not cross the major number boundary.
   - For some reason, the driver did requested a range which splits across two majors. Why does `kobj_map` allows it?
 
-If you ask, "what harm does it cause?" Well, it might not cause any harm, but technically the range is requested under a particular major number, so what's the point of splitting the range across two majors? It should be denied.
+If you ask, "what harm does it cause?" Well, it might not cause any harm, but technically the range is requested under a particular major number, so what's the point of splitting the range across two majors? It should be denied, as the request can not be fulfilled in the requested form.
 
-However, I understand that if the authors/maintainers have settled on this design, there would be some reason behind it, and I would love know that.
+Also, `__register_chrdev_region()` explicitly avoids this situation and returns an error.
+```c
+if (minorct > MINORMASK + 1 - baseminor) {
+  pr_err(
+    "CHRDEV \"%s\" minor range requested (%u-%u) is out of range of maximum range (%u-%u) for a single major\n",
+    name, baseminor, baseminor + minorct - 1, 0, MINORMASK
+  );
+  return ERR_PTR(-EINVAL);
+}
+```
+
+I am perplexed about this design. However, I understand that if the authors/maintainers have settled on this design, there would be some reason behind it, and I would love know that.
+
+> *Another thing that I noticed in `__register_chrdev_region()` is `CHRDEV_MAJOR_MAX`, which is defined as 512 in [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12#n2598), which is `1/8th` of what we have discussed, i.e. 4096. Does that imply major numbers are artificially capped?*
 
 ---
 
 Anyways, `n` represents the number of `struct probe` instances that will be inserted in the linked list. Since there are only 255 linked lists, a value of `n` greater than 255 is resolved to 255.
-
-In normal cases, `n` will be simply 1.
+> *In normal cases, `n` should be simply 1.*
 
 For some reason, the major number is called `index` here, which doesn't make sense to me.
 > *If index implies a position in an array, then it must be directly subscripted into the array. But the index is computed as `MAJOR(dev) % 255`, which is what the `for` loop uses too.*
@@ -1087,7 +1094,7 @@ Then we allocate `n` units of `struct probe` on heap. Each probe's members are s
 `p` is rewound `n` times, as it is proceeded `n` times by the previous loop, before putting the probes in sorted order. The new probe is always added before the sentinel probe.
 
 In normal cases (`n=1`), it is basically:
-```c
+```c {no-read-time}
 struct probe **s = &domain->probes[index % 255];
 
 while (*s && (*s)->range < range)
@@ -1101,11 +1108,11 @@ p->next = *s;
 
 It is called by `cdev_unmap()`.
 
-It starts with the same calculation of `n` and extracts the major number in `index`.
+It starts with calculating `n`, and extracts the major number in `index`.
 
-The outer loop runs for `n` times, i.e. the count of major numbers. The inner loop identifies the linked list corresponding to the current major number. The matching probe is found, unlinked from the list, and a pointer to it is cached.
+The outer loop runs `n` times, i.e. the count of major numbers. The inner loop identifies the linked list corresponding to the current major number. The matching probe is found, unlinked from the list, and a pointer to it is cached.
 
-A `found` pointer is used instead of breaking out directly because `kmalloc_objs` has allocated an array of `n` `struct probes` objects. A pointer to the first `probe` is cached and rest of the `probes` are found and unlinked from other lists. In the end, `kfree` is called once for the entire `probe` array.
+A `found` pointer is used instead of breaking out directly as `kmalloc_objs` has allocated an array of `n` `struct probe` objects. A pointer to the first `probe` is cached and rest of the `probes` are found and unlinked from other lists. In the end, `kfree` is called once for the entire `probe` array.
 > *Don't worry about how the kernel knows how many `struct probes` are there to free. `kmalloc`/`kfree` are interface to the Linux kernel's SLUB allocator, which maintains this information.*
 
 ### kobj_lookup()
@@ -1120,8 +1127,7 @@ The rest of the code is under a `retry` label. We will explore this shortly.
 
 We identify the linked list and start traversing with its first node.
 
-We create three more variables which resemble the fields in `struct probe`. Next comes actual logic that determines whether a `probe` is a match.
-
+We create three more variables that resemble the fields in `struct probe`. Next comes the actual logic that determines whether a `probe` is a match.
 ```c
 // Condition 1
 if (p->dev > dev || p->dev + p->range - 1 < dev)
@@ -1139,7 +1145,7 @@ Consider this question: "***what has to be true for an input `dev` to match a pa
     In terms of the variables available here:
     ```c
     (dev >= p->dev) && \
-    (dev <= (p->dev + range - 1))
+    (dev <= (p->dev + p->range - 1))
     ```
   - If you notice, the condition in `kobj_lookup()` is checking the inverse of it, i.e. a `dev` is outside the range of a `probe`, in which case, we simply move on to the next iteration.
 
@@ -1159,7 +1165,7 @@ if (p->range - 1 >= best)
   break;
 ```
 
-Since `best` is all 1s, it will always fail for valid probes. However, this condition has more business, and we will revisit it shortly.
+Since `best` is all 1s, it will always fail for valid probes. Also, `p->range == best`, so it will fail for the sentinel probe as well. However, this condition has more business, and we will revisit it shortly.
 
 The third `if` don't have anything useful for us, so it is skipped.
 
@@ -1174,12 +1180,12 @@ We extract `owner`, `data` and `probe` in locally reserved variables, followed b
 
 `kobj_probe_t` is defined in [*root/include/linux/kobj_map.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/kobj_map.h?h=v7.2.12).
 ```c
-typedef struct kobject* kobj_probe_t(dev_t, int *, void *);
+typedef struct kobject*  kobj_probe_t(dev_t, int *, void *);
 ```
 
 `kobj_probe_t` is an alias to a function type that takes 3 arguments and returns a pointer to a `struct kobject` instance.
 
-In `char_dev.c`, we can find two functions with `strut kobject*` as their type. Both are fairly simple.
+In `char_dev.c`, we can find two functions with `strut kobject*` as their type. Both are straightforward.
 ```c
 static struct kobject*
 exact_match(dev_t dev, int *part, void *data)
@@ -1190,7 +1196,7 @@ exact_match(dev_t dev, int *part, void *data)
 
 static struct kobject*
 base_probe(dev_t dev, int *part, void *data)
-```{
+{
 	if (request_module("char-major-%d-%d", MAJOR(dev), MINOR(dev)) > 0)
 		/* Make old-style 2.4 aliases work */
 		request_module("char-major-%d", MAJOR(dev));
@@ -1199,63 +1205,65 @@ base_probe(dev_t dev, int *part, void *data)
 }
 ```
 
-When `kobj_map()` is called by `cdev_add()`, it passes `exact_match()` as the `probe` function argument required by `kobj_map()`. Therefore, every non-sentinel `struct probe` has its `probe` function pointer pointing to the `exact_match()` function. For sentinel probes, it points to the `base_probe()` function.
+When `kobj_map()` is called by `cdev_add()`, it passes `exact_match()` as the argument to `probe`. So, every non-sentinel `struct probe` has its `probe` function pointer pointing to the `exact_match()` function. For sentinel probes, it points to the `base_probe()` function.
 
-If the matched probe is not the sentinel probe, `exact_match` is called and the pointer to the `struct kobject` instance inside the `struct cdev` instance is extracted and returned. A pointer to the `struct cdev` instance associated with the device is stored in `p->data` is passed to it. Remember, `kobj_map` was used by block devices as well, which explains why `data` is of the type `void*` and `kobject` acts as a stable anchor inside it. Later on, `chrdev_open()` operates on it, which we will discuss shortly.
+If the matched probe is not the sentinel probe, `exact_match` is called and the pointer to the `struct kobject` instance inside the `struct cdev` instance is extracted and returned. `exact_probe` gets a pointer to the `struct cdev` instance using `p->data`.
 
-If it was the sentinel probe, then `base_probe` is called, which calls `request_module()` and initiates dynamic driver loading. The driver is loaded and executed to create the device(s). After this, `cdev_map` is updated to include the device(s).
-> *You might notice what `*index` is doing here. Both the probe functions expect it and none of them use it. I don't know why!*
+Remember, `kobj_map` was used by block devices as well, which explains why `data` is of the type `void*` and `kobject` acts as a stable anchor inside it. Later on, `chrdev_open()` operates on it, which we will discuss shortly.
 
-`request_module()` may or may not succeed. Regardless of that, `NULL` is returned to indicate that the sentinel probe has tried loading the module and we can go the lookup again. That's why the `retry` label exists.
+If it was the sentinel probe, `base_probe` is called, which calls `request_module()` and initiates dynamic driver loading. The driver is loaded and executed to create the devices. After this, `cdev_map` is updated to include the devices.
+> *You might notice what `*index` is doing here. Both the probe functions expect it and none of them use it. I don't know it either!*
 
-This time, when the fn reaches the second if block, it will fail, regardless of the module was loaded or not.
-  - `best` was initialized with `~0UL` and it was reduced by 1 in the previous attempt. If module loading succeeded, the current probe is a non-sentinel probe. Even if all the 20 bits of the range are set, it is still magnitudes smaller than `~0UL`.
-  - If module loading failed, p->range would be `~0UL` as it is the sentinel node, and subtracting one would make it the same as `best`, which indicates that we have already tried module loading, which has failed, so exit now.
+`request_module()` may or may not succeed. Regardless of that, `NULL` is returned to indicate that the sentinel probe has tried loading the module and we can look it up again. That's why the `retry` label exists.
 
-That's how a valid probe is searched.
+This time, when the function reaches the second if block, it will fail, regardless of the module was loaded or not. `best` was initialized with `~0UL` and it was reduced by 1 in the previous attempt.
+  - If everything went fine, the current probe is a non-sentinel probe. Even if all the 20 bits of the range are set, it is still magnitudes smaller than `~0UL`.
+  - If module loading failed, `p->range` would be `~0UL` as it is the sentinel node, and subtracting one would make it the same as `best`, which indicates that we have already tried module loading, which has failed, so exit now.
+
+---
 
 Let's read `char_dev.c` now. There are lots of functions, which is obvious as they represent the whole lifecycle of a character device, but we don't need all of them.
 
 ### Initializer Functions
 
-`cdev_init()` takes a pointer to the `struct cdev` instance in the entity struct. It initializes all the members to zero.
-  - Initializes the inode list head. *More on this later.*
-  - Initializes the kobject.
-  - Sets its file pointer to the table of file operations passed by the driver.
+`cdev_init()` takes a pointer to the `struct cdev` and zero-initializes it. Then it initializes three fields, the important one is the `file_operations` table pointer, i.e. `f_op`.
 
-`cdev_alloc()` is similar to to `cdev_init()`, except it allocates the `struct dev` instance as well.
+`cdev_alloc()` is similar to to `cdev_init()`, except it allocates the `struct cdev` instance as well.
 
 ### chrdev_open()
 
 In [*root/fs/inode.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/inode.c?h=v7.2.12#n2679), there is a function called `init_special_inode()`. It runs whenever an inode for a device is created.
 
-It takes an inode and sets the `file_operations` table pointer, i.e. `i_fop`. On line 2684, it sets it to `&def_chr_ops` for character devices, which is defined in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12#n449).
+It takes an inode and sets the `file_operations` pointer, i.e. `i_fop`. On line 2684, it sets it to `&def_chr_ops` for character devices, which is defined in [*root/fs/char_dev.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/char_dev.c?h=v7.2.12#n449).
 
 ```c
 const struct file_operations def_chr_fops = {
-	.open = chrdev_open,
+	.open   = chrdev_open,
 	.llseek = noop_llseek,
 };
 ```
 > *Don't worry about `.llseek`.*
 
-Whenever a character device file is opened using the `open()` syscall, and the file was opened for the first time after the device has been created, the control eventually reaches `def_chr_ops.open()`, which resolves to `chrdev_open()`.
-
-It calls `kobj_lookup()` with `inode->i_rdev` as the device number. As discussed,
+Whenever a character device file is opened using the `open()` syscall, and it was opened for the first time since the device is created, the control eventually reaches `def_chr_ops.open()`, which resolves to `chrdev_open()`. It calls `kobj_lookup()` with `inode->i_rdev` as the device number. As discussed,
   - if the `cdev` representation is already registered with the `cdev_map`, a pointer to the `kobject` instance inside it is returned.
   - if the `cdev` representation is not registered yet, `kobj_lookup()` tries to load the corresponding kernel module and get the device registered with it. If succeeded, the expected `kobject` pointer is returned, otherwise, `NULL`.
 
 If `kobj_lookup()` returns `NULL`, `-ENXIO` is returned, which means ["*no such device or address*"](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/uapi/asm-generic/errno-base.h?h=v7.2.12#n10).
 
 If not null, `container_of()` is used to find the `struct cdev` instance. This pointer is cached in `inode->i_cdev` so that successive operations don't have to undergo lookup.
+> *`container_of()` is a wrapper over `offsetof()`.*
 
-Next it extracts the actual `file_operations` table associated with this character device and assign that pointer to the `struct file` instance's `f_op`.
-
-If the driver's provided file pointer table has an entry for the `open()` fn, it is called. It is not mandatory, but many drivers provide it. Two possible reasons are:
+Next it extracts the actual `file_operations` table pointer associated with this character device and assign it to the `struct file` instance's `f_op`. If this table has an entry for the `open()` function, it is called. It is not mandatory, but many drivers provide it. Two possible reasons are:
   1. When a `cdev` represents multiple devices, the `open()` resolves the actual device and operations table associated with the minor, as the cdev only represents the range record here.
   2. If the driver involves per-session state that needs to be attached to the file instance, `open` does that.
 
-That's `chrdev_open()` for you. It is the time to explore `/dev/kvm`.
+That's `chrdev_open()` for you.
+
+---
+
+That's how the character device registry works and helps locating the devices or initiating driver loading.
+
+It is the time to explore miscellaneous devices, which is what `/dev/kvm` is.
 
 # Miscellaneous Devices
 
@@ -1275,9 +1283,7 @@ The whole subsystem is defined in two files: [*root/drivers/char/misc.c*](https:
 
 ## misc_init()
 
-It claims major 10 and the minor range, i.e. `[0, MINORMASK]`.
-
-It passes `&misc_ops`as the `file_operations` table for this character device.
+It claims major 10 and the minor range, i.e. `[0, MINORMASK]`. It passes `&misc_ops` as the `file_operations` table for this character device.
 ```c
 static const struct file_operations misc_fops = {
 	.owner   = THIS_MODULE,
@@ -1297,56 +1303,53 @@ A driver can request a fixed minor, or a dynamic minor.
   - `minor == 255` indicates a dynamic minor request. The dynamic pool is everything above 255.
   - `minor > 255` is invalid and the request is rejected.
 
-If it is a fixed minor request, the driver traverses `misc_list`, which is a doubly linked list of all the registered miscellaneous devices, to check if the request minor number is free.
+If it is a fixed request, the driver traverses `misc_list`, which is a doubly linked list of all the registered miscellaneous devices, to check if the requested minor number is free.
 
 If allocation was successful, `struct miscdevice` is created and added into the misc device registry, i.e. `misc_list`.
+
+**Note: Only 3/9 members are relevant to us. The complete struct can be accessed at [*root/include/linux/fs.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/fs.h?h=v7.2.12#n762).**
+
 ```c {no-read-time}
 struct miscdevice {
   int minor;
-  const char *name;
   const struct file_operations *fops;
-  struct list_head list;
-  struct device *parent;
   struct device *this_device;
-  const struct attribute_group **groups;
-  const char *nodename;
-  umode_t mode;
 };
 ```
 
 ## misc_open()
 
-It starts by extracting the minor number from `inode->i_rdev`.
-
-It traverses the misc-registry (`misc_list`) and find the matching `miscdevice`.
+It starts by extracting the minor number from `inode->i_rdev`. It traverses the misc-registry (`misc_list`) and find the matching `miscdevice`.
 
 If a match is found, the pointer to the `struct miscdevice` is cached in `c` and the pointer to the `file_operations` table is extracted from it and cached into `new_ops`.
 
-If it is a fixed minor (i.e. `<255`) and `new_ops` is still `NULL`, the driver associated with the `miscdevice` is not in memory yet. So the module is loaded dynamically with `request_module()` and the list is traversed again to find the `miscdevice` and the operations table. If it has failed, we return `-ENXIO`.
+If it is a fixed minor (i.e. <255) and `new_ops` is still `NULL`, the driver associated with the `miscdevice` is not in memory yet. So the module is loaded dynamically with `request_module()` and the list is traversed again to find the `miscdevice` and the operations table. If it has failed, we return `-ENXIO`.
 
-The `miscdevice` is attached to the `struct file` instance's `private_data` field. **Why though?** And the `file_operations` table, which was previously for the misc system, is replaced by the driver's table. If the driver defines it's own `open()`, it is executed, otherwise returned.
+The `miscdevice` is attached to the `struct file` instance's `private_data` field, and the `file_operations` table, which was previously for the misc system, is replaced by the driver's table. If the driver defines it's own `open()`, it is executed, otherwise returned.
+
+---
 
 That's the miscellaneous subsystem.
 
-# ioctl(): Input/Output Control System Call
+The last detail that we need to explore is how the operations that don't fit in the generic placeholders are accessed.
+
+# Custom System Calls
 
 The driver exists in the kernel space, hence the functions it defines also exist there. These functions are accessed by a userspace application.
 
-Userspace apps rely on system calls to transition to ring 0. That means, we need the same syscall mechanism to access these driver functions. If every entrypoint function in a driver is defined as a system call, that will pollute the system call table.
+Userspace apps rely on system calls to transition to ring 0. That means, we need the same syscall mechanism to access these driver functions. If every function in a driver is defined as a system call, that will pollute the system call table.
 
 Basically, we need a method to define custom system calls, such that
   1. the core system calls table remains untouched,
-  2. access to arbitrary entrypoint functions inside a driver can be provided as system calls,
-  3. no central registry of these "custom system calls" is maintained.
-  4. these custom system calls have a transient existence, where they exist as long as the provider exist (driver is in memory) and they vanish once the driver is unloaded from memory.
+  2. the lifetime of these custom system is of the drivers. The moment the driver is unloaded, they vanish.
 
-The kernel has created a dedicated system call for this purpose. It is called `ioctl()`, which stands for "***Input/Output Control***". It is defined in [*root/fs/ioctl.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/ioctl.c?h=v7.2.12).
+The kernel has a dedicated system call for this purpose. It is called `ioctl()`, which stands for "***Input/Output Control***". It is defined in [*root/fs/ioctl.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/ioctl.c?h=v7.2.12).
 
-We know that every driver defines a `file_operations` table, which contains pointers to all the functions it wants to export.
+---
 
 Have a look at [*root/virt/kvm/kvm_main.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/virt/kvm/kvm_main.c?h=v7.2.12).
 
-Search `"struct file_operations"`. We can find 9 occurrences of it, 8 of which are for actual pointer tables, of which, four are relevant to us.
+Search `"struct file_operations"`. We can find 9 occurrences of it, 8 of which are for actual pointer tables, of which, 4 are relevant to us.
 ```c {no-read-time}
 static struct file_operations kvm_vcpu_fops = {
 	.release        = kvm_vcpu_release,
@@ -1377,8 +1380,9 @@ static struct file_operations kvm_chardev_ops = {
 };
 ```
 
-`kvm_chardev_ops` is registered with the `struct miscdevice` instance for `/dev/kvm` and handles system-wide capabilities. Check line 5586 in `kvm_main.c`.
+`kvm_chardev_ops` is registered with the `struct miscdevice` instance for `/dev/kvm` and handles system-wide capabilities.
 ```c
+// Line 5586 in kvm_main.c.
 static struct miscdevice kvm_dev = {
 	KVM_MINOR,
 	"kvm",
@@ -1428,9 +1432,10 @@ They belong to an anonymous inode. Let's see what that is.
 
 ---
 
-There is a pseudo-filesystem, called the anonymous filesystem (`anon_inodefs`), which is defined in [root/fs/anon_inodes.c](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/anon_inodes.c?h=v7.2.12). It is completely invisible to the userspace. It is never mounted anywhere.
+There is a pseudo-filesystem, called the anonymous filesystem (`anon_inodefs`), which is defined in [*root/fs/anon_inodes.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/fs/anon_inodes.c?h=v7.2.12). It is completely invisible to the userspace. It is never mounted anywhere.
 
 This filesystem has only one inode which is allocated by `anon_inode_init()` during boot. Whenever a subsystem requires a file descriptor to a resource that has no backing, it asks this inode to return a fd to it using `anon_inode_getfile()`.
+> NEEDS TO BE IMPROVED!
 
 ```c {no-read-time}
 static struct file *__anon_inode_getfile(
