@@ -1,10 +1,10 @@
 ---
-title: "What is /dev/kvm in KVM? <symlink>"
-publishDate: "2026-10-26"
+title: "What is /dev/kvm?"
+publishDate: "2026-12-08"
 # updatedDate: "2026-M-D"
-description: "This text aims to understand the /dev/kvm device used in KVM."
-tags: [ linux-arch, linux-kvm]
-draft: true
+description: "A first-principles exploration of what a file means to the Linux kernel, what /dev/kvm is, and how it opens access to the KVM driver."
+tags: [ linux, linux-kvm]
+draft: false
 ---
 
 # Premise
