@@ -3,7 +3,7 @@ title: "What is /dev/kvm?"
 publishDate: "2026-12-08"
 # updatedDate: "2026-M-D"
 description: "A first-principles exploration of what a file means to the Linux kernel, what /dev/kvm is, and how it opens access to the KVM driver."
-tags: [ linux, linux-kvm]
+tags: [ linux-kvm]
 draft: false
 ---
 
