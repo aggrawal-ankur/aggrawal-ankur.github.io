@@ -18,13 +18,17 @@ Historically, this was achieved with software emulation. However, it incurs huge
 A KVM-based virtual machine running on an Intel x86_64 processor is a machine environment created by the Linux kernel and a userspace virtual machine monitor (VMM) in software using the virtualization features present in an x86 processor.
 > *Together, we call the VMM and KVM a hypervisor.*
 
-This environment is configurable, so the sophistication level depends on the purpose the VM is created for. For example, a toy demonstration executing a `hlt` instruction requires only a tiny set of features, while running a full OS kernel demands essentially everything.
+While this environment is primarily designed to run operating systems as standard Linux processes, it is not limited to it.
+
+This environment is configurable, so the sophistication level depends on the purpose the VM is created for. For example, running an OS kernel demands essentially the whole machine environment, while a toy demonstration executing a `hlt` instruction requires only a tiny set of features.
 
 With hardware virtualization, the code that executes in a virtual machine is not emulated. It runs directly on the physical processor, without any intervention. That's how we get "near-native" performance.
 
 To really understand what a virtual machine is, and everything downstream, we have to understand these "virtualization features" in an x86 processor.
 
-# VMX Operation
+# The Hardware Features
+
+## VMX Operation
 
 Normally a processor has 4 privilege levels, called rings. Ring 0 has the highest privilege, where the OS kernel runs, and ring 3 has the lowest privilege level, where normal userspace apps run.
 
@@ -54,7 +58,7 @@ VMX Root Mode                     VMX Non-Root Mode
    Ring 3 (Host Userspace)             Ring 3 (Guest Userspace)
 ```
 
-# VM Transitions
+## VM Transitions
 
 The unprivileged instructions in the guest code execute directly on the physical processor. When a privileged instruction is encountered, the guest transitions into its ring 0. From there, it transitions into host's ring 0. This is called a "***VM-exit***".
 
@@ -70,7 +74,7 @@ Therefore, transitions into the
   - VMX non-root operation are called VM-entries.
   - VMX root operation are called VM-exits.
 
-# Virtual Processor
+## Virtual Processor
 
 We have a physical processor, which have multiple cores (or threads). Each core (or thread) is called a logical processor.
 
@@ -80,13 +84,13 @@ From the perspective of the host Linux Kernel, a vCPU is just a thread that is s
 
 A vCPU is represented by two structures, `struct kvm_vcpu` and `struct vcpu_vmx`.
 
-# The VMCS Region
+## The VMCS Region
 
-The VMX non-root operation and the VM transitions are facilitated by a data structure, called the "***virtual machine control structure (VMCS)***".
-
-It also influences the behavior of the physical processor in the VMX non-root operation.
+The VMX non-root operation and the VM transitions are facilitated by a data structure, called the "***virtual machine control structure (VMCS)***". It influences the behavior of the physical processor in the VMX non-root operation.
 
 The VMCS region exists per vCPU. At any instant, only one VMCS region (or vCPU) is active on a given logical processor.
+
+To know all the VMCS that are currently associated with a particular logical CPU, there is a per-logical-cpu doubly-linked list defined in [arch/x86/kvm/vmx/vmx.c](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.c?h=v7.2.12#n596), called `loaded_vmcss_on_cpu`.
 
 There are two instruction that initiate a VM entry.
   1. `VMLAUNCH` is used when the VM is entered for the first time.
@@ -130,10 +134,14 @@ The VMCS data is logically divided into six groups.
 
 > *The VM-execution control fields, the VM-exit control fields, and the VM-entry control fields are sometimes collectively referred to as VMX controls.*
 
-## Guest State Area
+---
 
-Process state inside the VM is saved here upon a VM exit and restored on VM entry. It includes guest register state and non-register state.
-> *However, non-register state is irrelevant right noe, so skipped.*
+Let's explore these fields. But remember, most of them are simply not relevant yet, so consider this as a brief overview.
+
+### Guest State Area
+
+Processor state inside the VM is saved here upon a VM exit and restored on VM entry. It includes guest register state and non-register state.
+> *However, non-register state is irrelevant right now, so skipped.*
 
 1. Control registers `CR0`, `CR3`, and `CR4`.
 2. Debug register `DR7`.
@@ -149,9 +157,9 @@ Process state inside the VM is saved here upon a VM exit and restored on VM entr
 
 > *We can notice that RAX, RBX, RCX, RDX, RSI, RDI, RBP, and R8-R15 are missing from the list. These registers are stored within the vCPU. I am not sure why.*
 
-## Host State Area
+### Host State Area
 
-Process state of the host is saved here upon a VM entry and restored on VM exit.
+Processor state of the host is saved here upon a VM entry and restored on VM exit.
 
 1. Control registers `CR0`, `CR3`, and `CR4`.
 2. Stack pointer register (`RSP`).
@@ -165,7 +173,7 @@ Process state of the host is saved here upon a VM entry and restored on VM exit.
 
 > *What about RAX, RBX, RCX, RDX, RSI, RDI, RBP, and R8-R15? It is discussed later.*
 
-## VM-Execution-Control Fields
+### VM-Execution-Control Fields
 
 The VM-execution control fields govern VMX non-root operation. They are divided into:
 
@@ -180,69 +188,80 @@ The VM-execution control fields govern VMX non-root operation. They are divided 
 
 > *Most of them are irrelevant at this stage, but remember processor-based vm-execution controls. We will talk about it soon.*
 
-## VM-Exit Control Fields
+### VM-Exit Control Fields
 
 The VM-exit control fields govern the behavior of VM exits.
 
-## VM-Entry Control Fields
+### VM-Entry Control Fields
 
 The VM-entry control fields govern the behavior of VM entries.
 
-## VM-Exit Information Fields
+### VM-Exit Information Fields
 
 The VMCS contains a section of fields that contain information about the most recent VM exit.
 
+## Address Translation (EPT)
 
-
+[TODO]
 
 ---
 
-We open the `/dev/kvm` file and start issuing `ioctl` calls. But there is something that happens before it. That's where we will start our journey.
+That covers the hardware foundations we need. Now it's time to step into KVM.
+
+The workflow usually starts with opening the `/dev/kvm` device file, followed by issuing different `ioctl` calls.
+> *If you want to know more about it, you can check out this [text](https://aggrawal-ankur.github.io/posts/kvm/dev-kvm/).*
+
+But we don't know what happens when the kvm drivers are initialized. That's where we will start our journey.
 
 # The initialization of The KVM Drivers
 
-The story starts with the initialization of the kvm drivers in memory. On x86, we have a general `kvm.ko` driver and a vendor specific driver, i.e. `kvm_amd.ko` for AMD x86 and `kvm_intel.ko` for Intel x86 processors.
+On x86, we have a general `kvm.ko` module and a vendor specific module, i.e. `kvm_amd.ko` for AMD x86 and `kvm_intel.ko` for Intel x86 processors.
 
-The `kvm.ko` driver contains the generic KVM and x86 code, while `kvm_amd.ko` and `kvm_intel.ko` modules contain AMD and Intel specific code, respectively.
+The `kvm.ko` module contains the generic KVM and x86 code, while `kvm_amd.ko` and `kvm_intel.ko` modules contain AMD and Intel specific code, respectively.
 
-The initialization of these drivers start with `vt_init()`, which is registered as the entrypoint in [*/arch/x86/kvm/vmx/main.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/main.c?h=v7.2.12#n1088).
+The initialization of these modules start with `vt_init()`, which is registered as the entrypoint in [*/arch/x86/kvm/vmx/main.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/main.c?h=v7.2.12#n1088).
+
+```c {no-read-time}
+/* /arch/x86/kvm/vmx/main.c */
+module_init(vt_init);
+```
 
 It calls `vmx_init()`, followed by `kvm_init()`, which are the entrypoints in the `kvm_intel.ko` and `kvm.ko` drivers, respectively.
   - `vmx_init()` is defined in [*arch/x86/kvm/vmx/vmx.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.c?h=v7.2.12#n8813).
   - `kvm_init()` is defined in [*virt/kvm/kvm_main.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/virt/kvm/kvm_main.c?h=v7.2.12#n6503).
 
-Let's explore what gets initialized in the KVM drivers.
+Let's see what gets initialized in each of the drivers.
 
 ## vmx_init()
 
 Most modern x86 processors support hardware virtualization, i.e. Intel VT-x or AMD-V. But Linux is compatible with older versions of the x86 processors, which might not have it. Moreover, even if a processor supports it, it is not mandatory to be enabled.
 
-That's why the function starts by checking if the CPU supports virtualization. On supported x86 processors, it is effectively about checking if the feature is enabled or not. It calls `kvm_is_vmx_supported()`, which uses the `CPUID` instruction to determine this. If `CPUID.01H:ECX.VMX[5] = 1`, then VMX operation is supported.
+That's why the function starts by checking whether the CPU supports hardware virtualization. If the processor supports it, it checks if the feature is enabled. It calls `kvm_is_vmx_supported()`, which uses the `CPUID` instruction to determine this. If `CPUID.01H:ECX.VMX[5] = 1`, then hardware virtualization, i.e. the "***VMX operation mode***", is supported and available to use.
 
-If hardware-virtualization is available and enabled, `setup_vmcs_config()` is called, which uses machine-specific registers (MSRs) to determine certain attributes and builds the global VMCS configuration, i.e. `vmcs_config`, which is a structure of bitmasks that is used to initialize a VMCS on-demand.
-> *It is defined in [arch/x86/kvm/vmx/capabilities.h](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/capabilities.h?h=v7.2.12#n53).*
-> GIVE AN EXAMPLE OF THAT HAPPENING LATER IN THE VCPU INIT PHASE.
+If hardware-virtualization is enabled, `setup_vmcs_config()` is called, which uses machine-specific registers (MSRs) to determine certain attributes and builds the global VMCS configuration, i.e. `struct vmcs_config`, which is a structure of bitmasks that is used to initialize a VMCS on-demand.
+> *`struct vmcs_config` is defined in [arch/x86/kvm/vmx/capabilities.h](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/capabilities.h?h=v7.2.12#n53).*
+> 
+> *`setup_vmcs_config()` is defined in [arch/x86/kvm/vmx/vmx.c](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.c?h=v7.2.12#n2732).*
 
 As discussed, `kvm.ko` is generic, so it is unaware of x86 vendor-specific (Intel/AMD) code. `kvm_x86_vendor_init()`, which is defined in [*arch/x86/kvm/x86.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/x86.c?h=v7.2.12#n9623), is called to bridge this gap.
 > *It does a lot of things, but they aren't relevant yet.*
 
-A virtual machine can have multiple vCPUs, and each vCPU has a VMCS structure. A vCPU is just a thread that is scheduled on a physical processor. To know all the vmcs that are currently associated with a particular physical CPU, there is a per-cpu data structure defined in [arch/x86/kvm/vmx/vmx.c](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.c?h=v7.2.12#n596), called `loaded_vmcss_on_cpu`. This list is initialized as the next thing.
-> EXPLAIN THIS LATER BY PAIRING IT WITH SDM AND DEFER EXPLAINING IT HERE. ONLY MENTION ITS EXISTENCE.
+Next, the `loaded_vmcss_on_cpu` linked list is initialized for each logical processor.
 
 ---
 
-***Please note that there are three more functions, i.e. `hv_init_evmcs()`, `vmx_setup_l1d_flush`, and `pi_init_cpu`. They are skipped because they are not relevant at this level.***
+*Note that there are three more functions, i.e. `hv_init_evmcs()`, `pi_init_cpu` and `vmx_setup_l1d_flush`. They are skipped because they are not relevant at this stage.*
 
 ## kvm_init()
 
-The primary highlight of this function is `misc_register()`, which registers the device file for the KVM driver in `devtmpfs`.
-> *If you want to know more about this, you can checkout this [text](https://aggrawal-ankur.github.io/posts/kvm/dev-kvm/).*
+The primary highlight of this function is `misc_register()`, which registers the device file for the KVM drivers in `devtmpfs`.
+> *If you want to know more about this, you can check out this [text](https://aggrawal-ankur.github.io/posts/kvm/dev-kvm/).*
 ```c
 /* virt/kvm/kvm_main.c */
 /*
-  * Registration _must_ be the very last thing done, as this exposes
-  * /dev/kvm to userspace, i.e. all infrastructure must be setup!
-  */
+ * Registration _must_ be the very last thing done, as this exposes
+ * /dev/kvm to userspace, i.e. all infrastructure must be setup!
+ */
 r = misc_register(&kvm_dev);
 if (r) {
   pr_err("kvm: misc device register failed\n");
@@ -250,8 +269,16 @@ if (r) {
 }
 ```
 
-Everything else is not much relevant at this level, so skipped.
+*The remaining things aren't much relevant at this stage, so skipped.*
 
 ---
 
-This part is basically invisible to us, as it has already happened, even before the device file is opened for the first time. However, it lays the foundation for everything else. The stuff that we have skipped is not "less important", just not relevant to a beginner. The names are too deep and tangled to understand.
+That was all about the initialization of the KVM drivers. Let's create a virtual machine and understand KVM's terminology.
+
+# A Simple Virtual Machine
+
+As discussed, a KVM-based virtual machine on an x86 processor is simply a machine environment where guest code runs.
+
+This machine environment is constructed using several data structures and host memory. Everything else like threads and scheduling, etc, are inherited from the host Linux kernel.
+
+Running a virtual machine is simply about putting the processor in the VMX non-root mode, setting the instruction pointer to the guest code, start and don't stop until the code is finished, or we have encountered a condition that the guest can't resolve on its own.
