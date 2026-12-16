@@ -7,6 +7,10 @@ tags: [ linux-kvm, intel-sdm ]
 draft: true
 ---
 
+# Prerequisites
+
+An understanding of the VFS, device files, `ioctl` and anonymous inodes is required. If you don't have it, you can check out this [*text*](https://aggrawal-ankur.github.io/posts/kvm/dev-kvm/). It will prime you with everything that is discussed here.
+
 # Premise
 
 Suppose I want to run another OS on the existing hardware next to the primary OS. It is not possible due to the environment mismatch. An OS kernel expects a ring 0 environment, while a Linux process normally runs in ring 3.
@@ -221,7 +225,6 @@ The VMCS contains a section of fields that contain information about the most re
 That covers the hardware features we need. Now it's time to step into KVM.
 
 The workflow usually starts with opening the `/dev/kvm` device file, followed by issuing different `ioctl` calls.
-> *If you want to know more about it, you can check out this [text](https://aggrawal-ankur.github.io/posts/kvm/dev-kvm/).*
 
 But we don't know what happens when the kvm drivers are initialized. That's where we will start our journey.
 
@@ -267,7 +270,6 @@ Next, the `loaded_vmcss_on_cpu` linked list is initialized for each logical proc
 ## kvm_init()
 
 The primary highlight of this function is `misc_register()`, which registers the device file for the KVM drivers in `devtmpfs`.
-> *If you want to know more about this, you can check out this [text](https://aggrawal-ankur.github.io/posts/kvm/dev-kvm/).*
 ```c
 /* virt/kvm/kvm_main.c */
 /*
@@ -299,12 +301,112 @@ Creating a virtualized machine environment that could execute a `hlt` instructio
 
 If you have explored an elementary KVM example, like [kvm-hello-world](https://github.com/dpw/kvm-hello-world/tree/master), you are likely aware of these steps. We will dive into the same steps, but at a deeper level, and reveal the actual machinery they abstract.
 
-We already understand steps 1 and 2, so we will start from step 3.
+We already understand steps 1 and 2, so we will start from step 3. But before that, we have to understand the types of data structures in KVM. It will not take much time.
 
-## Understanding KVM_* Macros
+---
 
-Almost all the interaction happens through `ioctl()` calls, which involves these `KVM_*` prefix macros. They are defined in [*root/include/uapi/linux/kvm.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/uapi/linux/kvm.h?h=v7.2.12).
+Briefly, there are two kinds of data structures in KVM.
 
-Some of them are defined to integer constants directly, like `KVM_EXIT_HLT`, which is the exit constant returned when the guest executes `hlt`, is 5.
+1. ***Internal Structures***, which are accessed through a file descriptor.
+2. ***Shared Structures***, memory associated to which is directly accessible to both the VMM (userspace) and KVM (kernel space).
 
-Others are a little cryptic. Take `KVM_CREATE_VM` and `KVM_CREATE_VCPU` as examples. These are the ones we have to understand.
+## KVM_CREATE_VM
+
+A virtual machine is made up of different data structures. These data structures are held together by `struct kvm`. It is an internal structure, so access to it is managed through a file descriptor.
+
+`struct kvm` is generic. The vendor-specific data is stored in `struct kvm_vmx` (for Intel) and `struct kvm_svm` (for AMD), with `struct kvm` embedded in them.
+
+  - `struct kvm` is defined in [*include/linux/kvm.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/kvm_host.h?h=v7.2.12#n769).
+  - `struct kvm_vmx` is defined in [*arch/x86/kvm/vmx/vmx.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.h?h=v7.2.12#n296).
+
+We use the file descriptor returned from opening the `/dev/kvm` device file to create a virtual machine.
+```c
+int dev_kvm_fd = open("/dev/kvm", O_RDWR | O_CLOEXEC);
+if (dev_kvm_fd < 0){
+  perror("open /dev/kvm");
+  return 1;
+}
+
+int vm_fd = ioctl(dev_kvm_fd, KVM_CREATE_VM, 0);
+if (vm_fd < 0){
+  perror("KVM_CREATE_VM");
+  return 1;
+}
+```
+
+We can notice that we always check that the returned file descriptor is `<0`. File descriptors are unsigned integers and the POSIX API mandates to return the lowest free descriptor. 0 is the smallest value in the unsigned range.
+
+Now open [*virt/kvm/kvm_main.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/virt/kvm/kvm_main.c?h=v7.2.12). This is where our journey starts.
+
+  - Search `KVM_CREATE_VM` with the "matching case" filter. There is only occurrence, which is inside `kvm_dev_ioctl()`.
+
+  - Search `kvm_dev_ioctl` with the "match whole word" filter. There are three occurrences, one for the function definition itself, and the two are in the `file_operations` table initialization.
+
+    ```c
+    static struct file_operations kvm_chardev_ops = {
+    	.unlocked_ioctl = kvm_dev_ioctl,
+    	.llseek         = noop_llseek,
+    	KVM_COMPAT(kvm_dev_ioctl),
+    };
+    ```
+
+This proves that the `ioctl(dev_kvm_fd, KVM_CREATE_VM, 0)` call resolves to `kvm_dev_ioctl()` via `kvm_chardev_ops->unlocked_ioctl`.
+
+> *A useful tip while exploring `kvm_main.c`. The quickest way to find the entrypoint corresponding to an ioctl macro is to search `"case KVM_MACRO"` (no filters needed).*
+
+Let's see what gets created in the name of a virtual machine.
+
+### kvm_dev_ioctl_create_vm()
+
+1. `get_unused_fd_flags()` is called to find the lowest unused file descriptor for the current process.
+2. `kvm_create_vm()` creates a "virtual machine".
+3. `anon_inode_getfile()` gets a file descriptor whose `private_data` is set to the initialized `struct kvm` object and the `file_operations` pointer is initialized to `kvm_vm_ops`.
+4. Finally, `fd_install` is called to put this file descriptor into the current process's descriptor table.
+
+Let's explore `kvm_create_vm()` now.
+
+### kvm_create_vm()
+
+`kvm_arch_alloc_vm()` is called to allocate a `struct kvm` object. It also reserves for the vendor-specific structure.
+  - It is defined in [arch/x86/include/asm/kvm_host.h](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/include/asm/kvm_host.h?h=v7.2.12#n2091).
+  - It uses `kvm_x86_ops.vm_size` to determine the total size to allocate, which is `sizeof(struct kvm_vmx)`. It is initialized in [*arch/x86/kvm/vmx/main.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/main.c?h=v7.2.12#n892).
+
+Rest is the initialization of this structure, which is out of scope for now.
+
+---
+
+This is what creating a virtual machine is. Let's create a vCPU now.
+
+## KVM_CREATE_VCPU
+
+A vCPU is represented by `struct kvm_vcpu`. It's a generic structure, and the vendor-specific data is stored in `struct vcpu_vmx` (Intel) and `struct vcpu_svm` (AMD), with `struct kvm_vcpu` embedded in them.
+  - `struct kvm_vcpu` is defined in [*include/linux/kvm_host.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/kvm_host.h?h=v7.2.12#n324).
+  - `struct vcpu_vmx` is defined in [*arch/x86/kvm/vmx/vmx.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.h?h=v7.2.12#n206).
+
+Search `"case KVM_CREATE_VCPU"` in `kvm_main.c`. It is a part of `kvm_vm_ioctl`, which is registered with `kvm_vm_ops->unlocked_ioctl`.
+
+### kvm_vm_ioctl_create_vcpu()
+
+`kmem_cache_zalloc()` allocates space for `vcpu_vmx` and `kvm_vcpu`.
+
+Next it initializes the `struct kvm_run` object using `alloc_page()`. We will talk about this later.
+
+`kvm_vcpu_init()` is called to initialize the vCPU.
+
+`kvm_arch_vcpu_create()`, defined in [*arch/x86/kvm/x86.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/x86.c?h=v7.2.12#n11979), continues the initialization.
+  - It calls `vmx_vcpu_create()` via a static call, i.e. `kvm_x86_call(vcpu_create)(vcpu);`. It is defined in [*arch/x86/kvm/vmx/vmx.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.c?h=v7.2.12#n7670).
+    - `alloc_loaded_vmcs` is called to allocate the `vmcs` for this vCPU.
+  - `vcpu_load()`
+    - kvm_arch_vcpu_load()
+      - kvm_x86_call(vcpu_load)(vcpu, cpu) -> vmx_vcpu_load()
+        - vmx_vcpu_load_vmcs()
+  - `kvm_vcpu_reset()`
+    - kvm_x86_call(vcpu_reset)(vcpu, init_event) -> vmx_vcpu_reset()
+      - __vmx_vcpu_reset
+        - init_vmcs
+    - kvm_x86_call(set_cr0)(vcpu, new_cr0);
+    - kvm_x86_call(set_cr4)(vcpu, 0);
+    - kvm_x86_call(set_efer)(vcpu, 0);
+
+`create_vcpu_fd()` is called to create a file descriptor for the vCPU.
+  - anon_inode_getfd()
