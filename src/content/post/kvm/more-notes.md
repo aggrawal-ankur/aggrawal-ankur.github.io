@@ -484,7 +484,7 @@ if (ioctl(vcpu_fd, KVM_SET_REGS, &regs) < 0){
 }
 
 
-struct kvm_regs sregs;
+struct kvm_sregs sregs;
 if (ioctl(vcpu_fd, KVM_GET_SREGS, &sregs) < 0){
   perror("KVM_GET_SREGS");
   return 1;
@@ -551,7 +551,19 @@ So, what does it mean to "run" a vCPU? Let's see.
 
 Search for `case KVM_RUN` in `kvm_main.c`. We will land straight into `kvm_vcpu_ioctl()`. The main thing here is `kvm_arch_vcpu_ioctl_run()`, which is defined in [*arch/x86/kvm/x86.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/x86.c?h=v7.2.12#n11521). The `pid` stuff is not relevant right now.
 
+`vcpu_load()` loads the VMCS corresponding to the vCPU on a logical processor.
 
+`vcpu_run()` calls `kvm_vcpu_running()` to check if the vCPU is in "runnable state". If it is, it calls `vcpu_enter_guest()` to run the guest.
+
+`vcpu_enter_guest()` is defined in [*arch/x86/kvm/x86.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/x86.c?h=v7.2.12#n10672).
+  - A static call to `vmx_prepare_switch_to_guest()` is made to save the non-VMCS host state and loads the guest state.
+  - A static call to `vmx_vcpu_run()` is made to actually run the guest code.
+
+`vmx_vcpu_run()`, just like any other function, does multiple things. The thing that interests us is `vmx_vcpu_enter_exit()`, which calls `__vmx_vcpu_run()`, which is defined in [*arch/x86/kvm/vmx/vmenter.S*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmenter.S?h=v7.2.12).
+
+I don't recommend reading `vmenter.S` because it is unprocessed assembly; it is macro heavy and contains C stuff. I have removed all the unnecessary stuff and you can read a clean GAS version of it [here](https://github.com/aggrawal-ankur/litevm/blob/main/mod-vmenter.S).
+
+[FILL IN]
 
 
 ---
@@ -593,3 +605,26 @@ close(dev_kvm_fd);
 munmap(kvm_run, size);
 munmap(guest_mem, GUEST_MEM_SIZE);
 ```
+
+The complete version could be accessed on [GitHub](https://github.com/aggrawal-ankur/litevm/blob/step-01a/litevm.c).
+
+Running it is simple too. Makefile are too sophisticated at this stage. Any C compiler would do it. I prefer `gcc`.
+```bash
+$ gcc main.c -o main
+$ ./main
+
+Starting the VM....
+VM Exited....
+Expected Exit Reason 5 , Actual Exit Reason: 5
+GUEST CODE executed the HALT instruction.
+```
+
+Here is the interesting part. What if a `hlt` doesn't trigger a VM exit?
+
+Open page 27-11 in Intel SDM, Volume 3 and focus on table 27-6. It lists "Primary Processor-Based VM-Execution Controls". Here, bit 7 is for the `hlt` instruction.
+
+Open `vmx.h` and look for `CPU_BASED_HLT_EXITING`.
+
+`__KVM_REQUIRED_VMX_CPU_BASED_VM_EXEC_CONTROL` refers all the primary processor based VM-Execution Controls that KVM sets to trigger a VM exit in `setup_vmcs_config`.
+
+We can overwrite this.
