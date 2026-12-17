@@ -103,38 +103,34 @@ A physical processor has multiple cores (or threads), called logical processors.
 
 Similarly, vCPUs are threads that are scheduled on these logical processors. Just like multiple threads can be scheduled on the same logical processor, so as multiple vCPUs.
 
-However, we have to remember that a vCPU is not a thread itself. It is just "data". We have to create the threads ourselves, and those threads get scheduled on the logical processors. We will dive more into this later.
+However, note that a vCPU is not a thread itself. It is just "data". We have to create the threads ourselves, and those threads get scheduled on the logical processors. We will dive more into this later.
+
+---
+
+`struct kvm_vcpu` represents the generic data, while vendor-specific data is stored in `struct vcpu_vmx` (Intel) or `struct vcpu_svm` (AMD), with `struct kvm_vcpu` embedded in them.
+
+  - `struct kvm_vcpu` is defined in [*include/linux/kvm_host.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/kvm_host.h?h=v7.2.12#n324).
+  - `struct vcpu_vmx` is defined in [*arch/x86/kvm/vmx/vmx.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.h?h=v7.2.12#n206).
 
 ## The VMCS Region
 
 The VMX non-root operation and the VM transitions are facilitated by a data structure, called the "***virtual machine control structure (VMCS)***". It influences the behavior of the physical processor in the VMX non-root mode.
 
-The VMCS region exists per vCPU. At any instant, only one VMCS region (or vCPU) is active on a given logical processor, as only one thread could be scheduled on a logical processor at an instant.
+The VMCS region exists one per vCPU. At any instant, only one VMCS region (or vCPU) is active on a given logical processor, as only one thread could be scheduled on a logical processor at an instant.
 
-To know all the VMCS that are currently associated with a particular logical processor, there is a per-logical-cpu doubly-linked list, called `loaded_vmcss_on_cpu`, defined in [arch/x86/kvm/vmx/vmx.c](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.c?h=v7.2.12#n596).
+Primarily, there are three data structures associated with VMCS.
+  1. `struct vmcs` represents the hardware layout of the VMCS region. It is vendor-specific.
+  2. `struct loaded_vmcs` represents the generic software layout of the VMCS region.
+  3. To know all the VMCS that are currently associated with a particular logical processor, there is a per-logical-cpu doubly-linked list, called `loaded_vmcss_on_cpu`, defined in [*arch/x86/kvm/vmx/vmx.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.c?h=v7.2.12#n596).
+
+A `struct vcpu_vmx` embeds a `struct kvm_vcpu` and `struct loaded_vmcs`. `loaded_vmcs` points to the `struct vmcs` associated with this vCPU.
+> *`struct vcpu_vmx` also contains a `struct loaded_vmcs*`, which is relevant in nested virtualization. In our case, it points to the `struct loaded_vmcs` instance.*
 
 ---
 
 The VMCS region spans a maximum of 4 KiB. However, the exact size is implementation-specific and can be determined using the `IA32_VMX_BASIC` MSR.
 
 The first 8 bytes in the VMCS region store the *revision identifier* and *abort indicator*. The rest of the VMCS is used to control the VMX non-root operation and the VM transitions.
-
-It is represented by `struct vmcs`, defined in [*arch/x86/include/asm/vmx.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/include/asm/vmx.h?h=v7.2.12).
-
-```c {no-read-time}
-/* arch/x86/include/asm/vmx.h */
-struct vmcs_hdr {
-  u32 revision_id:31;
-  u32 shadow_vmcs:1;
-};
-
-struct vmcs {
-  struct vmcs_hdr hdr;
-  u32    abort;
-  char   data[];
-};
-```
-> *`data[]` is a **flexible array member** whose size is determined at runtime, based on the extra memory that has been allocated.*
 
 The VMCS data is logically divided into six groups.
   1. Guest-state area.
@@ -301,14 +297,14 @@ Creating a virtualized machine environment that could execute a `hlt` instructio
 
 If you have explored an elementary KVM example, like [kvm-hello-world](https://github.com/dpw/kvm-hello-world/tree/master), you are likely aware of these steps. We will dive into the same steps, but at a deeper level, and reveal the actual machinery they abstract.
 
-We already understand steps 1 and 2, so we will start from step 3. But before that, we have to understand the types of data structures in KVM. It will not take much time.
-
----
+We already understand steps 1 and 2, so we will start from step 3. But before that, remember two things.
 
 Briefly, there are two kinds of data structures in KVM.
 
 1. ***Internal Structures***, which are accessed through a file descriptor.
 2. ***Shared Structures***, memory associated to which is directly accessible to both the VMM (userspace) and KVM (kernel space).
+
+Because these functions are really big, we will explore only the parts that are relevant to us right now.
 
 ## KVM_CREATE_VM
 
@@ -371,7 +367,7 @@ Let's explore `kvm_create_vm()` now.
   - It is defined in [arch/x86/include/asm/kvm_host.h](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/include/asm/kvm_host.h?h=v7.2.12#n2091).
   - It uses `kvm_x86_ops.vm_size` to determine the total size to allocate, which is `sizeof(struct kvm_vmx)`. It is initialized in [*arch/x86/kvm/vmx/main.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/main.c?h=v7.2.12#n892).
 
-Rest is the initialization of this structure, which is out of scope for now.
+Rest of the function initializes `struct kvm`.
 
 ---
 
@@ -379,34 +375,53 @@ This is what creating a virtual machine is. Let's create a vCPU now.
 
 ## KVM_CREATE_VCPU
 
-A vCPU is represented by `struct kvm_vcpu`. It's a generic structure, and the vendor-specific data is stored in `struct vcpu_vmx` (Intel) and `struct vcpu_svm` (AMD), with `struct kvm_vcpu` embedded in them.
-  - `struct kvm_vcpu` is defined in [*include/linux/kvm_host.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/kvm_host.h?h=v7.2.12#n324).
-  - `struct vcpu_vmx` is defined in [*arch/x86/kvm/vmx/vmx.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.h?h=v7.2.12#n206).
-
-Search `"case KVM_CREATE_VCPU"` in `kvm_main.c`. It is a part of `kvm_vm_ioctl`, which is registered with `kvm_vm_ops->unlocked_ioctl`.
+Search `"case KVM_CREATE_VCPU"` in `kvm_main.c`. It is a part of `kvm_vm_ioctl()`, which is registered with `kvm_vm_ops->unlocked_ioctl`.
 
 ### kvm_vm_ioctl_create_vcpu()
 
 `kmem_cache_zalloc()` allocates space for `vcpu_vmx` and `kvm_vcpu`.
 
-Next it initializes the `struct kvm_run` object using `alloc_page()`. We will talk about this later.
+`alloc_page()` allocates space for the `struct kvm_run` object for this vCPU.
+> *More on this later.*
 
-`kvm_vcpu_init()` is called to initialize the vCPU.
+`kvm_vcpu_init()` and `kvm_arch_vcpu_create()` initializes the vcpu.
 
-`kvm_arch_vcpu_create()`, defined in [*arch/x86/kvm/x86.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/x86.c?h=v7.2.12#n11979), continues the initialization.
-  - It calls `vmx_vcpu_create()` via a static call, i.e. `kvm_x86_call(vcpu_create)(vcpu);`. It is defined in [*arch/x86/kvm/vmx/vmx.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.c?h=v7.2.12#n7670).
-    - `alloc_loaded_vmcs` is called to allocate the `vmcs` for this vCPU.
-  - `vcpu_load()`
-    - kvm_arch_vcpu_load()
-      - kvm_x86_call(vcpu_load)(vcpu, cpu) -> vmx_vcpu_load()
-        - vmx_vcpu_load_vmcs()
-  - `kvm_vcpu_reset()`
-    - kvm_x86_call(vcpu_reset)(vcpu, init_event) -> vmx_vcpu_reset()
-      - __vmx_vcpu_reset
-        - init_vmcs
-    - kvm_x86_call(set_cr0)(vcpu, new_cr0);
-    - kvm_x86_call(set_cr4)(vcpu, 0);
-    - kvm_x86_call(set_efer)(vcpu, 0);
+`create_vcpu_fd()` is called to get a file descriptor for the vCPU using `anon_inode_getfd()`, whose `private_data` is set to `vcpu` and `file_operations` pointer is set to `kvm_vcpu_fops`.
 
-`create_vcpu_fd()` is called to create a file descriptor for the vCPU.
-  - anon_inode_getfd()
+The real complexity is hidden behind `kvm_arch_vcpu_create()`. Let's step into that.
+
+### kvm_arch_vcpu_create()
+
+**A friendly reminder:** *the nesting here is absolutely crazy; if it is exhausting, remember that you are not alone.*
+
+The functions we are going to discuss here are defined in [*arch/x86/kvm/x86.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/x86.c?h=v7.2.12#n11979) and [*arch/x86/kvm/vmx/vmx.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.c?h=v7.2.12#n7670). The functions in `x86.c` are general to the x86 architecture, while `vmx.c` contains Intel specific functions.
+
+`kvm_arch_vcpu_create()` is defined in [*arch/x86/kvm/x86.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/x86.c?h=v7.2.12#n11979). It does a lot of things, but only three things are relevant to us at this stage.
+
+```c
+/* A static call that resolves to vmx_vcpu_create() in vmx.c. */
+kvm_x86_call(vcpu_create)(vcpu);
+
+/* Defined in kvm_main.c */
+vcpu_load();
+
+/* Defined in x86.c */
+kvm_vcpu_reset();
+```
+
+`vmx_vcpu_create()`
+  - `alloc_loaded_vmcs()` calls `alloc_vmcs()`, which calls `alloc_vmcs_cpu()` to allocate the VMCS region for this vCPU, and a pointer to it is saved in the `vmcs01->vmcs`. Next it initializes the rest of the `struct loaded_vmcs` instance, i.e. `vmcs01`.
+  - The `loaded_vmcs` pointer is initialized to `&vmx->vmcs01`.
+
+`vcpu_load()` calls `kvm_arch_vcpu_load()`, which makes a static calls to `vmx_vcpu_load` with `kvm_x86_call(vcpu_load)(vcpu, cpu)`, which calls `vmx_vcpu_load_vmcs()`.
+> It is incomplete.
+
+`kvm_vcpu_reset()` sets the vCPU fields, as per the hardware x86 power-on reset state. A static call to `vmx_vcpu_reset()` is made, which calls `__vmx_vcpu_reset()`, which calls `init_vmcs()`, which initializes the VMCS for this vCPU using the `vmcs_config`.
+
+---
+
+That's what creating a vCPU is. It's crazy that we have explored only a tiny fraction of it, and even that fraction doesn't make sense completely.
+
+Honestly, it is not supposed to make any sense. KVM is a code base which is about two decades old. We can't suppose to open it and understand it in first go. We have to understand the architecture incrementally and learn how KVM actually implements those things.
+
+Therefore, it's an effortful and time-taking pursuit. Anyways, it's time to move on to the next step.
