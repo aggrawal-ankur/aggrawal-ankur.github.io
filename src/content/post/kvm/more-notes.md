@@ -9,7 +9,11 @@ draft: true
 
 # Prerequisites
 
-An understanding of the VFS, device files, `ioctl` and anonymous inodes is required. If you don't have it, you can check out this [*text*](https://aggrawal-ankur.github.io/posts/kvm/dev-kvm/). It will prime you with everything that is discussed here.
+1. Basic C and x64 assembly knowledge.
+
+2. A general understanding of the x86 architecture. The most straightforward way to obtain it is to read the "*Intel 64 and IA-32 Architectures Software Developer's Manual*". They are very HUGE, so obviously you don't have to read them completely. These chapters would be enough: <FILL IN>.
+
+3. An understanding of the Linux VFS, device files, `ioctl` and anonymous inodes is required. If you don't have it, you can check out this [*text*](https://aggrawal-ankur.github.io/posts/kvm/dev-kvm/).
 
 # Premise
 
@@ -402,9 +406,6 @@ The functions we are going to discuss here are defined in [*arch/x86/kvm/x86.c*]
 /* A static call that resolves to vmx_vcpu_create() in vmx.c. */
 kvm_x86_call(vcpu_create)(vcpu);
 
-/* Defined in kvm_main.c */
-vcpu_load();
-
 /* Defined in x86.c */
 kvm_vcpu_reset();
 ```
@@ -412,9 +413,6 @@ kvm_vcpu_reset();
 `vmx_vcpu_create()`
   - `alloc_loaded_vmcs()` calls `alloc_vmcs()`, which calls `alloc_vmcs_cpu()` to allocate the VMCS region for this vCPU, and a pointer to it is saved in the `vmcs01->vmcs`. Next it initializes the rest of the `struct loaded_vmcs` instance, i.e. `vmcs01`.
   - The `loaded_vmcs` pointer is initialized to `&vmx->vmcs01`.
-
-`vcpu_load()` calls `kvm_arch_vcpu_load()`, which makes a static calls to `vmx_vcpu_load` with `kvm_x86_call(vcpu_load)(vcpu, cpu)`, which calls `vmx_vcpu_load_vmcs()`.
-> It is incomplete.
 
 `kvm_vcpu_reset()` sets the vCPU fields, as per the hardware x86 power-on reset state. A static call to `vmx_vcpu_reset()` is made, which calls `__vmx_vcpu_reset()`, which calls `init_vmcs()`, which initializes the VMCS for this vCPU using the `vmcs_config`.
 
@@ -425,3 +423,173 @@ That's what creating a vCPU is. It's crazy that we have explored only a tiny fra
 Honestly, it is not supposed to make any sense. KVM is a code base which is about two decades old. We can't suppose to open it and understand it in first go. We have to understand the architecture incrementally and learn how KVM actually implements those things.
 
 Therefore, it's an effortful and time-taking pursuit. Anyways, it's time to move on to the next step.
+
+---
+
+Let's move on to the next step.
+
+## The Shared Communication Channel
+
+Just like every program leaves a status after its execution, so does the guest code. KVM maintains this state, along with a bunch of other things, thanks to the complexity of the environment, in a structure called `kvm_run`, which is defined in [*include/linux/uapi/kvm.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/uapi/linux/kvm.h?h=v7.2.12#n223).
+
+`struct kvm_run` is a shared, two-way communication channel between the VMM and KVM. KVM uses it to notify the VMM about something that needs attention, and the VMM uses it to communicate what the kernel should do.
+
+It is different from other data structures because accessibility to the memory associated with this data structure is direct, instead of a file descriptor.
+
+In the previous section, we have studied that the `kvm_run` object is one per-vCPU, and memory for it is reserved by `kvm_vm_ioctl_create_vcpu()`. This memory is mmap-ed by the VMM to get direct access to it.
+> *Knowing this is enough. If we chose the explore further, we will find ourselves into the virtual memory subsystem.*
+
+```c
+int size = ioctl(dev_kvm_fd, KVM_GET_VCPU_MMAP_SIZE, 0);
+if (size < 0){
+  perror("KVM_GET_VCPU_MMAP_SIZE");
+  return 1;
+}
+
+struct kvm_run* kvm_run = mmap(
+  NULL, size,
+  PROT_READ | PROT_WRITE,
+  MAP_SHARED,
+  vcpu_fd, 0
+);
+if (!kvm_run){
+  perror("mmap KVM_GET_VCPU_MMAP_SIZE");
+  return 1;
+}
+```
+
+I am not sure if you have spot that, but `mmap` here looks a little weird, as every userspace handler normally takes a `fd` as the first argument. This confused me a little bit, only to realize that `kvm_vcpu_fops`, i.e. the `file_operations` table for vCPUs, defines an `mmap` handler, i.e. `kvm_vcpu_mmap`, which is what this `mmap` call resolves to.
+
+---
+
+The next step is setting up the guest registers.
+
+## Guest Register Setup
+
+The setup is divided into general-purpose and special registers.
+
+As we have seen in the vCPU setup part, the kernel sets the guest registers as per the x86 power-on reset state. Therefore, we start by fetching what KVM has already set for this vCPU, and make our changes accordingly.
+
+Generally, on the first run, we only fetch special registers, as general purpose registers are general, after all, so overwriting them with zeros doesn't affect the execution in any way. The only exception to this is `rflags`, as x86 demands the second bit to be `1`.
+
+```c
+struct kvm_regs regs;
+memset(&regs, 0, sizeof(regs));
+regs.rip = 0;
+regs.rflags = 0x2;
+
+if (ioctl(vcpu_fd, KVM_SET_REGS, &regs) < 0){
+  perror("KVM_SET_REGS");
+  return 1;
+}
+
+
+struct kvm_regs sregs;
+if (ioctl(vcpu_fd, KVM_GET_SREGS, &sregs) < 0){
+  perror("KVM_GET_SREGS");
+  return 1;
+}
+sregs.cs.base = 0;
+sregs.cs.selector = 0;
+
+if (ioctl(vcpu_fd, KVM_SET_SREGS, &sregs) < 0){
+  perror("KVM_SET_SREGS");
+  return 1;
+}
+```
+
+> *In this setup, the guest code starts at 0, which is why `RIP` and `CS` segment are set to 0.*
+>
+> *Technically, we don't have to set `RIP` again, as everything is zeroed before, but we do that for clarity.*
+
+---
+
+The only thing that remains now is to reserve memory for the guest code.
+
+## Guest Code Setup
+
+We reserve a piece of memory in the host's userspace, place the guest code in it, and inform KVM about it.
+
+`struct kvm_userspace_memory_region` organizes the metadata about a userspace memory region. It is defined in [*include/uapi/linux/kvm.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/uapi/linux/kvm.h?h=v7.2.12#n30).
+> *There is an extended version of it, called `kvm_userspace_memory_region2`, but we don't need it yet.*
+
+```c
+#define  GUEST_MEM_SIZE  (1 << 20)  // 1MiB
+
+static const
+unsigned char guest_code[] = { 0xf4 };  /* 0xf4 is the HALT opcode. */
+
+struct kvm_userspace_memory_region guest_code_region;
+
+guest_mem = mmap(
+  NULL,
+  GUEST_MEM_SIZE,
+  PROT_READ | PROT_WRITE,
+  MAP_PRIVATE | MAP_ANONYMOUS,
+  -1, 0
+);
+
+guest_code_region.slot = 0;
+guest_code_region.memory_size = GUEST_MEM_SIZE;
+guest_code_region.userspace_addr  = (uint64_t)(guest_mem);
+guest_code_region.guest_phys_addr = 0;
+guest_code_region.flags = 0;
+
+if (ioctl(vm_fd, KVM_SET_USER_MEMORY_REGION, &guest_code_region) < 0){
+  perror("KVM_SET_USER_MEMORY_REGION");
+  return 1;
+}
+
+memcpy(guest_mem, guest_code, sizeof(guest_code));
+```
+
+All that is left now is running the guest code.
+
+## KVM_RUN
+
+So, what does it mean to "run" a vCPU? Let's see.
+
+Search for `case KVM_RUN` in `kvm_main.c`. We will land straight into `kvm_vcpu_ioctl()`. The main thing here is `kvm_arch_vcpu_ioctl_run()`, which is defined in [*arch/x86/kvm/x86.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/x86.c?h=v7.2.12#n11521). The `pid` stuff is not relevant right now.
+
+
+
+
+---
+
+```c
+printf("Starting the VM....\n");
+if (ioctl(vcpu_fd, KVM_RUN, 0) < 0){
+  perror("KVM_RUN");
+  return 1;
+}
+```
+
+All we need now is to intercept the exit, which is what `kvm_run` is for.
+
+```c
+printf("VM Exited....\n");
+printf("Exit Reason: %d\n", kvm_run->exit_reason);
+
+switch (kvm_run->exit_reason){
+  case KVM_EXIT_HLT:
+    printf("GUEST CODE executed the HALT instruction.\n");
+    break;
+
+  default:
+    fprintf(
+      stderr, 
+      "Expected error code %d, got %d\n", 
+      KVM_EXIT_HLT, kvm_run->exit_reason
+    );
+}
+```
+
+Don't forget to close the file descriptors and release the mmap-ed memory.
+
+```c
+close(vcpu_fd);
+close(vm_fd);
+close(dev_kvm_fd);
+munmap(kvm_run, size);
+munmap(guest_mem, GUEST_MEM_SIZE);
+```
