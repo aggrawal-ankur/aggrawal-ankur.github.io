@@ -9,37 +9,43 @@ draft: true
 
 # Prerequisites
 
-1. Basic C and x64 assembly knowledge.
+The prerequisites can be organized into two categories.
 
-2. A general understanding of the x86 architecture. The most straightforward way to obtain it is to read the "*Intel 64 and IA-32 Architectures Software Developer's Manual*". They are very HUGE, so obviously you don't have to read them completely. These chapters would be enough: <FILL IN>.
+### Mandatory
 
-3. An understanding of the Linux VFS, device files, `ioctl` and anonymous inodes is required. If you don't have it, you can check out this [*text*](https://aggrawal-ankur.github.io/posts/kvm/dev-kvm/).
+1. Basic C and x64 assembly.
+
+2. An understanding of the Linux VFS, device files, `ioctl` and anonymous inodes is required. If you don't have it, you can check out this [*text*](https://aggrawal-ankur.github.io/posts/kvm/dev-kvm/).
+
+### Good To Have
+
+A general understanding of the x86 architecture. The most straightforward way to obtain it is to read the "*Intel 64 and IA-32 Architectures Software Developer's Manual*". They are very HUGE, so obviously you don't have to read them completely. These chapters would be enough: <FILL IN>.
 
 # Premise
 
-Suppose I want to run another OS on the existing hardware next to the primary OS. It is not possible due to the environment mismatch. An OS kernel expects a ring 0 environment, while a Linux process normally runs in ring 3.
+Suppose I want to run two OS simultaneously. It is difficult to do that, at least in x86, for a variety of reasons. If you want to understand that, please refer to some external resource. Here we will focus entirely on KVM.
 
-How about creating an environment where an OS kernel can execute as a normal process? Basically, we have to create a virtualized version of the machine environment that is possible given the available hardware resources. That's what a virtual machine is.
+Processes normally execute in ring 3 and only switch to ring 0 for brief moments to accomplish a privileged task. An OS kernel, on the other hand, is designed to run in ring 0 completely.
 
-Historically, this was achieved with software emulation. However, it incurs huge performance overhead. That's why, virtualization support was baked in the processor itself. This significantly reduced the performance overhead. This allows us to run VMs with near-native performance.
+This mismatch in environment is what that prevents running an OS kernel as a userspace process. Moreover, running more than one OS kernel in ring 0 is also a complicated endeavour.
 
-A KVM-based virtual machine running on an Intel x86_64 processor is a machine environment created by the Linux kernel and a userspace virtual machine monitor (VMM) in software using the virtualization features present in an x86 processor.
+Running an OS kernel as a userspace process might still be safer than running multiple OS kernels in ring 0. Therefore, **the goal is to create an environment where an OS kernel can execute as a normal userspace process.**
+
+***Basically, we have to create a virtualized version of the machine environment that is possible given the available hardware resources. That's what a virtual machine is.***
+
+Historically, this was achieved with software emulation. However, it has its limitations. So virtualization support was baked in the processor itself. This allows us to run VMs with near-native performance.
+
+A KVM-based virtual machine running on an Intel x86_64 processor is a machine environment created in software by the KVM subsystem in the Linux kernel and a userspace virtual machine monitor (VMM), using the virtualization features present in an x86_64 processor. It is designed such that everything fits in the Linux process model.
+
+While this environment is primarily designed to run operating systems as standard Linux processes, it is not limited to it. It is configurable, so the sophistication level of a VM depends on the purpose it is created for.
+
+For example, running an OS kernel demands essentially the whole machine environment, while a toy demonstration executing a `hlt` instruction requires only a tiny set of features.
+
+***Therefore, a virtual machine could be defined as a configurable virtualized machine environment made up of data structures.***
 
 ---
 
-While this environment is primarily designed to run operating systems as standard Linux processes, it is not limited to it.
-
-This environment is configurable, so the sophistication level of a VM depends on the purpose it is created for. For example, running an OS kernel demands essentially the whole machine environment, while a toy demonstration executing a `hlt` instruction requires only a tiny set of features.
-
-Therefore, a virtual machine could be defined as a configurable virtualized machine environment, which is made up of certain data structures, and their availability defines the sophistication of a VM.
-
-We can create a VM that is enough to run a `hlt` instruction, which requires the bare minimum features, or a VM that is enough to run a full-fledged OS kernel. Both are valid virtual machines.
-
----
-
-With hardware virtualization, the code that executes in a virtual machine is not emulated. It runs directly on the physical processor, without any intervention. That's how we get "near-native" performance.
-
-To really understand what a virtual machine is, and everything downstream, we have to understand these "virtualization features" in an x86 processor, followed by how KVM uses them.
+The next step is to understand the features that were baked in an x86 processor to enable virtualization.
 
 # The Hardware Features
 
@@ -146,6 +152,8 @@ The VMCS data is logically divided into six groups.
 
 > *The VM-execution control fields, the VM-exit control fields, and the VM-entry control fields are sometimes collectively referred to as VMX controls.*
 
+This data is used to construct `struct vmcs_config`, which is like a template that is used to initialize a VMCS.
+
 ---
 
 For the sake of completeness, there are two types of VMCS: ***ordinary VMCS*** and ***shadow VMCS***. What we are studying is ordinary VMCS; shadow VMCS isn't relevant yet.
@@ -215,10 +223,6 @@ The VM-entry control fields govern the behavior of VM entries.
 ### VM-Exit Information Fields
 
 The VMCS contains a section of fields that contain information about the most recent VM exit.
-
-## Address Translation (EPT)
-
-[TODO]
 
 ---
 
@@ -304,11 +308,12 @@ If you have explored an elementary KVM example, like [kvm-hello-world](https://g
 We already understand steps 1 and 2, so we will start from step 3. But before that, remember two things.
 
 Briefly, there are two kinds of data structures in KVM.
-
-1. ***Internal Structures***, which are accessed through a file descriptor.
-2. ***Shared Structures***, memory associated to which is directly accessible to both the VMM (userspace) and KVM (kernel space).
+  1. ***Internal Structures***, which are accessed through a file descriptor.
+  2. ***Shared Structures***, memory associated to which is directly accessible to both the VMM (userspace) and KVM (kernel space).
 
 Because these functions are really big, we will explore only the parts that are relevant to us right now.
+
+Also, I recommend opening the kernel source tree and follow the functions there. Reading my summary won't make sense or help much if you don't see everything with your own eyes. Let's start!
 
 ## KVM_CREATE_VM
 
@@ -316,7 +321,7 @@ A virtual machine is made up of different data structures. These data structures
 
 `struct kvm` is generic. The vendor-specific data is stored in `struct kvm_vmx` (for Intel) and `struct kvm_svm` (for AMD), with `struct kvm` embedded in them.
 
-  - `struct kvm` is defined in [*include/linux/kvm.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/kvm_host.h?h=v7.2.12#n769).
+  - `struct kvm` is defined in [*include/linux/kvm_host.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/linux/kvm_host.h?h=v7.2.12#n769).
   - `struct kvm_vmx` is defined in [*arch/x86/kvm/vmx/vmx.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.h?h=v7.2.12#n296).
 
 We use the file descriptor returned from opening the `/dev/kvm` device file to create a virtual machine.
@@ -334,11 +339,11 @@ if (vm_fd < 0){
 }
 ```
 
-We can notice that we always check that the returned file descriptor is `<0`. File descriptors are unsigned integers and the POSIX API mandates to return the lowest free descriptor. 0 is the smallest value in the unsigned range.
+We always check that the returned file descriptor is `<0`, as file descriptors are unsigned integers and the POSIX API mandates to return the lowest free descriptor, and 0 is the smallest possible value here.
 
 Now open [*virt/kvm/kvm_main.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/virt/kvm/kvm_main.c?h=v7.2.12). This is where our journey starts.
 
-  - Search `KVM_CREATE_VM` with the "matching case" filter. There is only occurrence, which is inside `kvm_dev_ioctl()`.
+  - Search `KVM_CREATE_VM` with the "matching case" filter. There is only one occurrence, which is inside `kvm_dev_ioctl()`.
 
   - Search `kvm_dev_ioctl` with the "match whole word" filter. There are three occurrences, one for the function definition itself, and the two are in the `file_operations` table initialization.
 
@@ -356,22 +361,10 @@ This proves that the `ioctl(dev_kvm_fd, KVM_CREATE_VM, 0)` call resolves to `kvm
 
 Let's see what gets created in the name of a virtual machine.
 
-### kvm_dev_ioctl_create_vm()
-
 1. `get_unused_fd_flags()` is called to find the lowest unused file descriptor for the current process.
-2. `kvm_create_vm()` creates a "virtual machine".
-3. `anon_inode_getfile()` gets a file descriptor whose `private_data` is set to the initialized `struct kvm` object and the `file_operations` pointer is initialized to `kvm_vm_ops`.
+2. `kvm_create_vm()` allocates and initializes a "virtual machine", i.e. `struct kvm` and `struct kvm_vmx` objects.
+3. `anon_inode_getfile()` gets a file descriptor whose `private_data` is set to the initialized `struct kvm` object and `f_op` is initialized to the `kvm_vm_ops` table.
 4. Finally, `fd_install` is called to put this file descriptor into the current process's descriptor table.
-
-Let's explore `kvm_create_vm()` now.
-
-### kvm_create_vm()
-
-`kvm_arch_alloc_vm()` is called to allocate a `struct kvm` object. It also reserves for the vendor-specific structure.
-  - It is defined in [arch/x86/include/asm/kvm_host.h](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/include/asm/kvm_host.h?h=v7.2.12#n2091).
-  - It uses `kvm_x86_ops.vm_size` to determine the total size to allocate, which is `sizeof(struct kvm_vmx)`. It is initialized in [*arch/x86/kvm/vmx/main.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/main.c?h=v7.2.12#n892).
-
-Rest of the function initializes `struct kvm`.
 
 ---
 
@@ -390,17 +383,15 @@ Search `"case KVM_CREATE_VCPU"` in `kvm_main.c`. It is a part of `kvm_vm_ioctl()
 
 `kvm_vcpu_init()` and `kvm_arch_vcpu_create()` initializes the vcpu.
 
-`create_vcpu_fd()` is called to get a file descriptor for the vCPU using `anon_inode_getfd()`, whose `private_data` is set to `vcpu` and `file_operations` pointer is set to `kvm_vcpu_fops`.
+`create_vcpu_fd()` is called to get a file descriptor for the vCPU using `anon_inode_getfd()`, whose `private_data` is set to `vcpu` and `f_op` is set to the `kvm_vcpu_fops` table.
 
-The real complexity is hidden behind `kvm_arch_vcpu_create()`. Let's step into that.
+The real complexity is hidden behind `kvm_arch_vcpu_create()`.
 
 ### kvm_arch_vcpu_create()
 
-**A friendly reminder:** *the nesting here is absolutely crazy; if it is exhausting, remember that you are not alone.*
+**A friendly reminder:** *if you explore the code yourself, remember that the nesting here is absolutely crazy; if you feel like you're losing your mind, you are not alone.*
 
-The functions we are going to discuss here are defined in [*arch/x86/kvm/x86.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/x86.c?h=v7.2.12#n11979) and [*arch/x86/kvm/vmx/vmx.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.c?h=v7.2.12#n7670). The functions in `x86.c` are general to the x86 architecture, while `vmx.c` contains Intel specific functions.
-
-`kvm_arch_vcpu_create()` is defined in [*arch/x86/kvm/x86.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/x86.c?h=v7.2.12#n11979). It does a lot of things, but only three things are relevant to us at this stage.
+`kvm_arch_vcpu_create()` is defined in [*arch/x86/kvm/x86.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/x86.c?h=v7.2.12#n11979). It does a lot of things, but only two things are relevant to us at this stage.
 
 ```c
 /* A static call that resolves to vmx_vcpu_create() in vmx.c. */
@@ -411,33 +402,29 @@ kvm_vcpu_reset();
 ```
 
 `vmx_vcpu_create()`
-  - `alloc_loaded_vmcs()` calls `alloc_vmcs()`, which calls `alloc_vmcs_cpu()` to allocate the VMCS region for this vCPU, and a pointer to it is saved in the `vmcs01->vmcs`. Next it initializes the rest of the `struct loaded_vmcs` instance, i.e. `vmcs01`.
+  - `alloc_loaded_vmcs()` calls `alloc_vmcs()`, which calls `alloc_vmcs_cpu()` to allocate the VMCS region for this vCPU, and a pointer to it is saved in `vmcs01->vmcs`. Next it initializes the rest of the `struct loaded_vmcs` instance, i.e. `vmcs01`.
   - The `loaded_vmcs` pointer is initialized to `&vmx->vmcs01`.
 
-`kvm_vcpu_reset()` sets the vCPU fields, as per the hardware x86 power-on reset state. A static call to `vmx_vcpu_reset()` is made, which calls `__vmx_vcpu_reset()`, which calls `init_vmcs()`, which initializes the VMCS for this vCPU using the `vmcs_config`.
+`kvm_vcpu_reset()` sets the vCPU fields as per the hardware x86 power-on reset state. A static call to `vmx_vcpu_reset()` is made, which calls `__vmx_vcpu_reset()`, which calls `init_vmcs()`, which initializes the VMCS for this vCPU using the `vmcs_config` that was initialized during driver initialization, i.e. `vmx_init()`.
 
 ---
 
-That's what creating a vCPU is. It's crazy that we have explored only a tiny fraction of it, and even that fraction doesn't make sense completely.
+That's what creating a vCPU is.
 
-Honestly, it is not supposed to make any sense. KVM is a code base which is about two decades old. We can't suppose to open it and understand it in first go. We have to understand the architecture incrementally and learn how KVM actually implements those things.
-
-Therefore, it's an effortful and time-taking pursuit. Anyways, it's time to move on to the next step.
-
----
+If you have explored the code yourself, you know how much there is. We have explored only a tiny fraction of it. This is only the start. It will be revisited.
 
 Let's move on to the next step.
 
 ## The Shared Communication Channel
 
-Just like every program leaves a status after its execution, so does the guest code. KVM maintains this state, along with a bunch of other things, thanks to the complexity of the environment, in a structure called `kvm_run`, which is defined in [*include/linux/uapi/kvm.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/uapi/linux/kvm.h?h=v7.2.12#n223).
+Just like every program leaves a status after its execution, so does the guest code. KVM maintains this state, along with a bunch of other things, thanks to the complexity of the environment, in `struct kvm_run`, which is defined in [*include/linux/uapi/kvm.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/uapi/linux/kvm.h?h=v7.2.12#n223).
 
 `struct kvm_run` is a shared, two-way communication channel between the VMM and KVM. KVM uses it to notify the VMM about something that needs attention, and the VMM uses it to communicate what the kernel should do.
 
 It is different from other data structures because accessibility to the memory associated with this data structure is direct, instead of a file descriptor.
 
 In the previous section, we have studied that the `kvm_run` object is one per-vCPU, and memory for it is reserved by `kvm_vm_ioctl_create_vcpu()`. This memory is mmap-ed by the VMM to get direct access to it.
-> *Knowing this is enough. If we chose the explore further, we will find ourselves into the virtual memory subsystem.*
+> *Knowing this is enough. If we chose to explore further, we would end up in the virtual memory subsystem.*
 
 ```c
 int size = ioctl(dev_kvm_fd, KVM_GET_VCPU_MMAP_SIZE, 0);
@@ -458,7 +445,8 @@ if (!kvm_run){
 }
 ```
 
-I am not sure if you have spot that, but `mmap` here looks a little weird, as every userspace handler normally takes a `fd` as the first argument. This confused me a little bit, only to realize that `kvm_vcpu_fops`, i.e. the `file_operations` table for vCPUs, defines an `mmap` handler, i.e. `kvm_vcpu_mmap`, which is what this `mmap` call resolves to.
+> *I am not sure if you have spot that, but `mmap` here looks a little weird, as every userspace handler normally takes a `fd` as the first argument.*
+> *This confused me a little bit, only to realize that `kvm_vcpu_fops`, i.e. the `file_operations` table for vCPUs, defines an `mmap` handler, i.e. `kvm_vcpu_mmap`, which is what this `mmap` call resolves to.*
 
 ---
 
@@ -468,9 +456,11 @@ The next step is setting up the guest registers.
 
 The setup is divided into general-purpose and special registers.
 
-As we have seen in the vCPU setup part, the kernel sets the guest registers as per the x86 power-on reset state. Therefore, we start by fetching what KVM has already set for this vCPU, and make our changes accordingly.
+If you have explored the code yourself, you'd remember that the kernel sets the registers as per the x86 power-on reset state in the vCPU setup phase.
 
-Generally, on the first run, we only fetch special registers, as general purpose registers are general, after all, so overwriting them with zeros doesn't affect the execution in any way. The only exception to this is `rflags`, as x86 demands the second bit to be `1`.
+To keep that setup intact, we start by fetching what KVM has already set for this vCPU, and we make our changes accordingly.
+
+Generally, on the first run, we only fetch special registers, as general purpose registers are general, after all, so overwriting them with zeros doesn't affect the execution in any way. The only exception to this is `rflags`, as x86 demands the second bit to be set.
 
 ```c
 struct kvm_regs regs;
@@ -500,7 +490,7 @@ if (ioctl(vcpu_fd, KVM_SET_SREGS, &sregs) < 0){
 
 > *In this setup, the guest code starts at 0, which is why `RIP` and `CS` segment are set to 0.*
 >
-> *Technically, we don't have to set `RIP` again, as everything is zeroed before, but we do that for clarity.*
+> *Technically, we don't have to set `RIP` again, as everything is zeroed before, but we do that for our own clarity.*
 
 ---
 
@@ -508,9 +498,7 @@ The only thing that remains now is to reserve memory for the guest code.
 
 ## Guest Code Setup
 
-We reserve a piece of memory in the host's userspace, place the guest code in it, and inform KVM about it.
-
-`struct kvm_userspace_memory_region` organizes the metadata about a userspace memory region. It is defined in [*include/uapi/linux/kvm.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/uapi/linux/kvm.h?h=v7.2.12#n30).
+We reserve a piece of memory in the host's userspace, place the guest code in it, and inform KVM about it. `struct kvm_userspace_memory_region` organizes the metadata about this memory. It is defined in [*include/uapi/linux/kvm.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/uapi/linux/kvm.h?h=v7.2.12#n29).
 > *There is an extended version of it, called `kvm_userspace_memory_region2`, but we don't need it yet.*
 
 ```c
