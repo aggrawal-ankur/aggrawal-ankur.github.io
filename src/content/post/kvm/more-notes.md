@@ -535,27 +535,78 @@ All that is left now is running the guest code.
 
 ## KVM_RUN
 
-So, what does it mean to "run" a vCPU? Let's see.
+Search for `case KVM_RUN` in `kvm_main.c`. We will land into `kvm_vcpu_ioctl()`. We can skip the `pid` stuff and jump straight into `kvm_arch_vcpu_ioctl_run()`, which is defined in [*arch/x86/kvm/x86.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/x86.c?h=v7.2.12#n11521).
 
-Search for `case KVM_RUN` in `kvm_main.c`. We will land straight into `kvm_vcpu_ioctl()`. The main thing here is `kvm_arch_vcpu_ioctl_run()`, which is defined in [*arch/x86/kvm/x86.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/x86.c?h=v7.2.12#n11521). The `pid` stuff is not relevant right now.
-
-`vcpu_load()` loads the VMCS corresponding to the vCPU on a logical processor.
+`vcpu_load()` loads the VMCS for the vCPU on a logical processor.
 
 `vcpu_run()` calls `kvm_vcpu_running()` to check if the vCPU is in "runnable state". If it is, it calls `vcpu_enter_guest()` to run the guest.
 
-`vcpu_enter_guest()` is defined in [*arch/x86/kvm/x86.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/x86.c?h=v7.2.12#n10672).
+`vcpu_enter_guest()` is defined in [*arch/x86/kvm/x86.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/x86.c?h=v7.2.12#n10672). It does a lot of things, but we are interested in two things.
   - A static call to `vmx_prepare_switch_to_guest()` is made to save the non-VMCS host state and loads the guest state.
-  - A static call to `vmx_vcpu_run()` is made to actually run the guest code.
+  - A static call to `vmx_vcpu_run()` is made to actually initiate guest code running.
 
-`vmx_vcpu_run()`, just like any other function, does multiple things. The thing that interests us is `vmx_vcpu_enter_exit()`, which calls `__vmx_vcpu_run()`, which is defined in [*arch/x86/kvm/vmx/vmenter.S*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmenter.S?h=v7.2.12).
+`vmx_vcpu_run()` is another function that does lots of things, and the thing that interests us is `vmx_vcpu_enter_exit()`, which calls `__vmx_vcpu_run()`, which is defined in [*arch/x86/kvm/vmx/vmenter.S*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmenter.S?h=v7.2.12).
 
-I don't recommend reading `vmenter.S` because it is unprocessed assembly; it is macro heavy and contains C stuff. I have removed all the unnecessary stuff and you can read a clean GAS version of it [here](https://github.com/aggrawal-ankur/litevm/blob/main/mod-vmenter.S).
-
-[FILL IN]
-
+`vmenter.S` is not a clean assembly. It contains assembler macros and C stuff. I have resolved these macros and removed all the unnecessary stuff. You can find this version [here](https://github.com/aggrawal-ankur/litevm/blob/main/mod-vmenter.S). That's what we will read.
 
 ---
 
+`__vmx_vcpu_run()` is the function that actually makes the transition into the VMX non-root operation.
+
+It saves the current state of all the host GPRs on the kernel stack, loads the guest GPRs from `kvm_vcpu.arch.regs`, and executes `vmlaunch` or `vmresume` depending on the `flags` argument. Now the logical processor is running guest code.
+> *The `flags` argument is computed by `__vmx_vcpu_enter_flags()` using the VMCS.*
+
+The CPU microcode is responsible to identify instructions that should trigger VM exits. When one is identified, it saves the guest state into the VMCS, records the exit reason, switches to the VMX root mode, restores host state and transfers control to the function that should run now, i.e. `vmx_vmexit()`.
+
+`init_vmcs()` calls `vmx_set_constant_host_state()` to set the host-state in the VMCS that remains constant throughout the lifecycle of the VM. One of the many things that are set here is the function that should be called when a VM exit happens.
+```c
+vmcs_writel(HOST_RIP, (unsigned long)(vmx_vmexit));
+```
+
+While the host `RIP` is fixed to `&vmx_vmexit`, host `RSP` is not. Therefore, `vmx_update_host_rsp()` is called to update it before updating the GPRs to the guest state. It is defined in [*arch/x86/kvm/vmx/vmx.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.c?h=v7.2.12#n7420).
+
+That's how the execution resumes from `vmx_vmexit()` after a VM exit.
+
+`vmx_vmexit()` restores the GPRs to host state and performs the return. But where does is return to? `__vmx_vcpu_run` was called inside `vmx_vcpu_enter_exit`, so the return pointer was set by it only.
+
+```c
+vmx->fail = __vmx_vcpu_run(vmx, flags);
+```
+
+The hardware exit reason is saved into `vcpu_vmx->vcpu_vt.exit_reason`, i.e.
+```c
+vmx->vt.exit_reason.full = vmcs_read32(VM_EXIT_REASON);
+```
+
+The function calls unwind and we reach `vcpu_enter_guest()`, which makes a static call to `vmx_handle_exit()`, which calls `__vmx_handle_exit()` to handle the exit reason. Just like any other function, it does a lot of things before doing what interests us. You have to scroll till the end, where it calls the exit handler associated with the exit reason.
+
+```c
+return kvm_vmx_exit_handlers[exit_handler_index](vcpu);
+```
+
+It is `kvm_emulate_halt()`. The following is the chain.
+```c
+kvm_emulate_halt()
+  -> kvm_emulate_halt_noskip()
+    -> __kvm_emulate_halt()
+      -> vcpu->run->exit_reason = reason;
+```
+
+This exit reason is what the VMM reads later.
+
+---
+
+That's it. So, what does it imply to run a virtual machine, or a vCPU?
+
+It is about saving the host state, loading the guest state, entering the VMX non-root mode, execute the guest, wait for a VM exit, restore the host state, and continue the process, which could imply running another round of kernel handlers and entering the VMX non-root mode again, or notifying the VMM to let it handle the exit.
+
+What about the stuff we have skipped? It is important, but not the core of running a vCPU. The core idea is very simple, it is the machinery around it that makes it complicated.
+
+Let's implement it, shall we?
+
+---
+
+Run the vCPU.
 ```c
 printf("Starting the VM....\n");
 if (ioctl(vcpu_fd, KVM_RUN, 0) < 0){
@@ -564,8 +615,7 @@ if (ioctl(vcpu_fd, KVM_RUN, 0) < 0){
 }
 ```
 
-All we need now is to intercept the exit, which is what `kvm_run` is for.
-
+Intercept the exit.
 ```c
 printf("VM Exited....\n");
 printf("Exit Reason: %d\n", kvm_run->exit_reason);
@@ -585,7 +635,6 @@ switch (kvm_run->exit_reason){
 ```
 
 Don't forget to close the file descriptors and release the mmap-ed memory.
-
 ```c
 close(vcpu_fd);
 close(vm_fd);
@@ -594,9 +643,9 @@ munmap(kvm_run, size);
 munmap(guest_mem, GUEST_MEM_SIZE);
 ```
 
-The complete version could be accessed on [GitHub](https://github.com/aggrawal-ankur/litevm/blob/step-01a/litevm.c).
+I recommend you to assemble it yourself. It's elementary now.
 
-Running it is simple too. Makefile are too sophisticated at this stage. Any C compiler would do it. I prefer `gcc`.
+Running it is simple too. Makefile are too sophisticated at this stage. Any C compiler would do it. I prefer `gcc`; `clang` works too.
 ```bash
 $ gcc main.c -o main
 $ ./main
@@ -607,12 +656,42 @@ Expected Exit Reason 5 , Actual Exit Reason: 5
 GUEST CODE executed the HALT instruction.
 ```
 
-Here is the interesting part. What if a `hlt` doesn't trigger a VM exit?
+The complete version could be accessed on [GitHub](https://github.com/aggrawal-ankur/litevm/blob/step-01a/litevm.c).
+
+---
+
+Here is the last interesting part. What if a `hlt` doesn't trigger a VM exit?
 
 Open page 27-11 in Intel SDM, Volume 3 and focus on table 27-6. It lists "Primary Processor-Based VM-Execution Controls". Here, bit 7 is for the `hlt` instruction.
 
-Open `vmx.h` and look for `CPU_BASED_HLT_EXITING`.
+Notice the wording here. It says:
+```
+This control determines whether executions of HLT cause VM exits.
+```
 
-`__KVM_REQUIRED_VMX_CPU_BASED_VM_EXEC_CONTROL` refers all the primary processor based VM-Execution Controls that KVM sets to trigger a VM exit in `setup_vmcs_config`.
+This proves `hlt` is not mandatory to cause a VM exit. It happens because KVM defaults to it. Open `vmx.h` and look for `CPU_BASED_HLT_EXITING`.
 
-We can overwrite this.
+`__KVM_REQUIRED_VMX_CPU_BASED_VM_EXEC_CONTROL` refers all the primary processor based VM-Execution Controls that KVM sets to trigger a VM exit in `setup_vmcs_config`. It includes `CPU_BASED_HLT_EXITING`.
+
+We can overwrite it this way:
+```c
+struct kvm_enable_cap cap = {
+  .cap  = KVM_CAP_X86_DISABLE_EXITS,
+  .args = { KVM_X86_DISABLE_EXITS_HLT },
+};
+if (ioctl(vm_fd, KVM_ENABLE_CAP, &cap) < 0){
+  perror("KVM_ENABLE_CAP");
+  return 1;
+}
+```
+> *We don't have to understand how it works yet.*
+
+Add it anywhere before issuing the `KVM_RUN` ioctl, rebuild and run the binary. The terminal will hang.
+```c
+$ ./litevm
+
+Starting the VM....
+^C
+```
+
+That's what that goes behind running an instruction as simple as a `hlt`.
