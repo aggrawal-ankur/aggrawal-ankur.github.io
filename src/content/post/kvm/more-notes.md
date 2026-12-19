@@ -1,10 +1,10 @@
 ---
 title: "Getting started with Kernel-based Virtual Machine (KVM)"
-publishDate: "2026-12-10"
+publishDate: "2026-12-19"
 # updatedDate: "2026-M-D"
-description: "Everything is derived from KVM source code v7.2.6 and Intel SDM (x86_64), Volume 3, Order Number: 325384-092US, June 2026."
+description: "Everything is derived from KVM source code v7.2.12 and Intel SDM (x86_64), Volume 3, Order Number: 325384-092US, June 2026."
 tags: [ linux-kvm, intel-sdm ]
-draft: true
+draft: false
 ---
 
 # Prerequisites
@@ -58,12 +58,7 @@ Normally a processor has 4 privilege levels, called rings. Ring 0 has the highes
 
 The first addition that was made to support virtualization was adding a new mode of operation, called the "***VMX operation***".
 
-It is not the default execution mode of an x86 processor. The `VMXON` instruction toggles a bit in `CR4` to enable it. However, there is no bit that determines whether the processor is in VMX root mode or VMX non-root mode, which is intentional so that the code running inside a VM can't figure it out.
-> *Before executing the `VMXON` instruction, an aligned 4 KiB region, called the **VMXON region**, must be allocated and passed to the `VMXON` instruction as an argument.*
-> 
-> *It is one per physical CPU and the physical processor uses it internally to support the VMX operation mode.*
-> 
-> *It is not relevant yet.*
+It is not the default execution mode of an x86 processor. KVM toggles a bit in `CR4` to enable it. Then the `VMXON` instruction verifies that and puts the processor into VMX operation mode.
 
 ---
 
@@ -81,6 +76,8 @@ VMX Root Mode                     VMX Non-Root Mode
    Ring 2                              Ring 2       
    Ring 3 (Host Userspace)             Ring 3 (Guest Userspace)
 ```
+
+> *Note that there is no bit that determines whether the processor is in VMX root mode or VMX non-root mode, which is intentional so that the code running inside a VM can't figure it out.*
 
 ## VM Transitions
 
@@ -130,13 +127,13 @@ Primarily, there are three data structures associated with VMCS.
   3. To know all the VMCS that are currently associated with a particular logical processor, there is a per-logical-cpu doubly-linked list, called `loaded_vmcss_on_cpu`, defined in [*arch/x86/kvm/vmx/vmx.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/vmx.c?h=v7.2.12#n596).
 
 A `struct vcpu_vmx` embeds a `struct kvm_vcpu` and `struct loaded_vmcs`. `loaded_vmcs` points to the `struct vmcs` associated with this vCPU.
-> *`struct vcpu_vmx` also contains a `struct loaded_vmcs*`, which is relevant in nested virtualization. In our case, it points to the `struct loaded_vmcs` instance.*
+> *`struct vcpu_vmx` also contains a `struct loaded_vmcs*`, which is relevant in nested virtualization, which is about running a hypervisor inside a VM. In our case, it points to the `struct loaded_vmcs` instance.*
 
 ---
 
-The VMCS region spans a maximum of 4 KiB. However, the exact size is implementation-specific and can be determined using the `IA32_VMX_BASIC` MSR.
+The VMCS region spans a maximum of 4 KiB. However, the exact size is implementation-specific and can be determined using the `IA32_VMX_BASIC` machine-specific register (MSR).
 
-The first 8 bytes in the VMCS region store the *revision identifier* and *abort indicator*. The rest of the VMCS is used to control the VMX non-root operation and the VM transitions.
+The first 8 bytes in the VMCS region store the *revision identifier* and *abort indicator*, which aren't relevant right now. The rest of the VMCS is used to control the VMX non-root operation and the VM transitions.
 
 The VMCS data is logically divided into six groups.
   1. Guest-state area.
@@ -146,7 +143,7 @@ The VMCS data is logically divided into six groups.
   5. VM-entry control fields.
   6. VM-exit information fields.
 
-This "data" is used to construct `struct vmcs_config`, which is like a template that is used to initialize a VMCS.
+These "data" fields in `struct vmcs_config` are populated using MSRs, and this structure is used to initialize a VMCS.
 
 ---
 
@@ -230,7 +227,7 @@ On x86, we have a general `kvm.ko` module and a vendor specific module, i.e. `kv
 
 The `kvm.ko` module contains the generic KVM and x86 code, while `kvm_amd.ko` and `kvm_intel.ko` modules contain AMD and Intel specific code, respectively.
 
-The initialization of these modules start with `vt_init()`, which is registered as the entrypoint in [*/arch/x86/kvm/vmx/main.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/main.c?h=v7.2.12#n1088).
+The initialization of these modules start with `vt_init()`, which is registered as the entrypoint in [*arch/x86/kvm/vmx/main.c*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/arch/x86/kvm/vmx/main.c?h=v7.2.12#n1088).
 
 ```c {no-read-time}
 /* /arch/x86/kvm/vmx/main.c */
@@ -361,7 +358,7 @@ Let's see what gets created in the name of a virtual machine.
 
 1. `get_unused_fd_flags()` is called to find the lowest unused file descriptor for the current process.
 2. `kvm_create_vm()` allocates and initializes a "virtual machine", i.e. `struct kvm` and `struct kvm_vmx` objects.
-3. `anon_inode_getfile()` gets a file descriptor whose `private_data` is set to the initialized `struct kvm` object and `f_op` is initialized to the `kvm_vm_ops` table.
+3. `anon_inode_getfile()` gets a file descriptor whose `private_data` is set to the initialized `struct kvm` object and `f_op` is initialized to the `kvm_vm_fops` table.
 4. Finally, `fd_install` is called to put this file descriptor into the current process's descriptor table.
 
 ---
@@ -370,7 +367,7 @@ This is what creating a virtual machine is. Let's create a vCPU now.
 
 ## KVM_CREATE_VCPU
 
-Search `"case KVM_CREATE_VCPU"` in `kvm_main.c`. It is a part of `kvm_vm_ioctl()`, which is registered with `kvm_vm_ops->unlocked_ioctl`.
+Search `"case KVM_CREATE_VCPU"` in `kvm_main.c`. It is a part of `kvm_vm_ioctl()`, which is registered with `kvm_vm_fops->unlocked_ioctl`.
 
 ### kvm_vm_ioctl_create_vcpu()
 
@@ -411,7 +408,7 @@ That's what creating a vCPU is. Let's move on to the next step.
 
 ## The Shared Communication Channel
 
-Just like every program leaves a status after its execution, so does the guest code. KVM maintains this state, along with a bunch of other things, thanks to the complexity of the environment, in `struct kvm_run`, which is defined in [*include/linux/uapi/kvm.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/uapi/linux/kvm.h?h=v7.2.12#n223).
+Just like every program leaves a status after its execution, so does the guest code. KVM maintains this state, along with a bunch of other things, thanks to the complexity of the environment, in `struct kvm_run`, which is defined in [*include/upai/linux/kvm.h*](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/include/uapi/linux/kvm.h?h=v7.2.12#n223).
 
 `struct kvm_run` is a shared, two-way communication channel between the VMM and KVM. KVM uses it to notify the VMM about something that needs attention, and the VMM uses it to communicate what the kernel should do.
 
@@ -433,13 +430,13 @@ struct kvm_run* kvm_run = mmap(
   MAP_SHARED,
   vcpu_fd, 0
 );
-if (!kvm_run){
+if (kvm_run == MAP_FAILED){
   perror("mmap KVM_GET_VCPU_MMAP_SIZE");
   return 1;
 }
 ```
 
-> *I am not sure if you have spot that, but `mmap` here looks a little weird, as every userspace handler normally takes a `fd` as the first argument.*
+> *I am not sure if you have spotted that, but `mmap` here looks a little weird, as every userspace handler normally takes a `fd` as the first argument.*
 > 
 > *This confused me a little bit, only to realize that `kvm_vcpu_fops`, i.e. the `file_operations` table for vCPUs, defines an `mmap` handler, i.e. `kvm_vcpu_mmap`, which is what this `mmap` call resolves to.*
 
@@ -504,7 +501,7 @@ unsigned char guest_code[] = { 0xf4 };  /* 0xf4 is the HALT opcode. */
 
 struct kvm_userspace_memory_region guest_code_region;
 
-guest_mem = mmap(
+void* guest_mem = mmap(
   NULL,
   GUEST_MEM_SIZE,
   PROT_READ | PROT_WRITE,
@@ -551,7 +548,7 @@ Search for `case KVM_RUN` in `kvm_main.c`. We will land into `kvm_vcpu_ioctl()`.
 It saves the callee-saved host GPRs on the kernel stack, loads the guest GPRs from `kvm_vcpu.arch.regs`, and executes `vmlaunch` or `vmresume` depending on the `flags` argument. Now the logical processor is running guest code.
 > *The `flags` argument is computed by `__vmx_vcpu_enter_flags()` using the VMCS.*
 
-The CPU microcode is responsible to identify instructions that should trigger VM exits. When one is identified, it saves the guest state into the VMCS, records the exit reason, switches to the VMX root mode, restores host state and transfers control to the function that should run now, i.e. `vmx_vmexit()`.
+The CPU microcode is responsible for identifying instructions that should trigger VM exits. When one is identified, it saves the guest state into the VMCS, records the exit reason, switches to the VMX root mode, restores host state and transfers control to the label that should run now, i.e. `vmx_vmexit()`.
 
 `init_vmcs()` calls `vmx_set_constant_host_state()` to set the host-state in the VMCS that remains constant throughout the lifecycle of the VM. One of the many things that are set here is the function that should be called when a VM exit happens.
 ```c
@@ -564,7 +561,7 @@ That's how the execution resumes from `vmx_vmexit()` after a VM exit.
 
 ### After VM Exit
 
-`vmx_vmexit()` restores the GPRs to host state and performs the return. But where does is return to? `__vmx_vcpu_run` was called inside `vmx_vcpu_enter_exit`, so the return pointer was set by it only.
+`vmx_vmexit` restores the GPRs to host state and performs the return. But where does it return to? `__vmx_vcpu_run` was called inside `vmx_vcpu_enter_exit`, so the return pointer was set by it only.
 
 ```c
 vmx->fail = __vmx_vcpu_run(vmx, flags);
@@ -615,7 +612,7 @@ if (ioctl(vcpu_fd, KVM_RUN, 0) < 0){
 Check the exit.
 ```c
 printf("VM Exited....\n");
-printf("Exit Reason: %d\n", kvm_run->exit_reason);
+printf("Expected Exit Reason %d , Actual Exit Reason: %d\n", KVM_EXIT_HLT, kvm_run->exit_reason);
 
 switch (kvm_run->exit_reason){
   case KVM_EXIT_HLT:
@@ -644,7 +641,7 @@ munmap(guest_mem, GUEST_MEM_SIZE);
 
 I recommend you to assemble it yourself. It's elementary now.
 
-Running it is simple too. Makefile are too sophisticated at this stage. Any C compiler would do it. I prefer `gcc`; `clang` works too.
+Running it is simple too. Makefiles are too sophisticated at this stage. Any C compiler will do it. I prefer `gcc`; `clang` works too.
 ```bash
 $ gcc main.c -o main
 $ ./main
@@ -655,7 +652,7 @@ Expected Exit Reason 5 , Actual Exit Reason: 5
 GUEST CODE executed the HALT instruction.
 ```
 
-The complete version could be accessed on [GitHub](https://github.com/aggrawal-ankur/litevm/blob/step-01a/litevm.c).
+The complete version can be accessed on [GitHub](https://github.com/aggrawal-ankur/litevm/blob/step-01a/litevm.c).
 
 ### One Last Thing
 
@@ -668,7 +665,7 @@ This control determines whether executions of HLT cause VM exits.
 
 This proves `hlt` is not mandatory to cause a VM exit. It happens because KVM defaults to it. Open `vmx.h` and look for `CPU_BASED_HLT_EXITING`.
 
-`__KVM_REQUIRED_VMX_CPU_BASED_VM_EXEC_CONTROL` refers all the primary processor based VM-Execution Controls that KVM sets to trigger a VM exit in `setup_vmcs_config`. It includes `CPU_BASED_HLT_EXITING`.
+`__KVM_REQUIRED_VMX_CPU_BASED_VM_EXEC_CONTROL` refers to all the primary processor based VM-Execution Controls that KVM sets to trigger a VM exit in `setup_vmcs_config`. It includes `CPU_BASED_HLT_EXITING`.
 
 We can overwrite it in this way:
 ```c
@@ -684,6 +681,7 @@ if (ioctl(vm_fd, KVM_ENABLE_CAP, &cap) < 0){
 > *We don't have to understand how it works yet.*
 
 Add it anywhere before issuing the `KVM_RUN` ioctl, rebuild and run the binary. The terminal will hang.
+> *Here is the complete [one](https://github.com/aggrawal-ankur/litevm/blob/step-01b/litevm.c).*
 ```c
 $ ./litevm
 
@@ -691,4 +689,12 @@ Starting the VM....
 ^C
 ```
 
-That's what that goes behind running an instruction as simple as a `hlt`.
+That's what running a virtual machine or a vCPU is, and that's what goes behind running an instruction as simple as a `hlt`.
+
+# Epilogue
+
+This was a minimal example, covering some of the building blocks of a KVM-based virtual machine.
+
+We have skipped almost everything to get to the things that matter to us at this stage. Those things were noise today, but we know that they will be useful tomorrow.
+
+I hope your journey into virtualization goes smoothly.
