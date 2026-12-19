@@ -11,13 +11,13 @@ draft: false
 
 The prerequisites can be organized in two categories.
 
-### Mandatory
+## Mandatory
 
 1. Basic C and x64 assembly.
 
 2. An understanding of the Linux VFS, device files, ioctl and anonymous inodes. If you don't have it, you can check out this [*text*](https://aggrawal-ankur.github.io/posts/kvm/dev-kvm/).
 
-### Good To Have
+## Good To Have
 
 A general understanding of the x86 architecture. The most straightforward way to obtain it is to read the "*Intel 64 and IA-32 Architectures Software Developer's Manual*". Volume 1, Chapter 3 is enough for this.
 
