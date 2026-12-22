@@ -31,7 +31,7 @@ Everything here is derived from the articles in the official kernel documentatio
 
 Let's start our journey into the Linux Kernel.
 
-# The Process
+# The Process At A Glance
 
 As named already, the process could be divided into two phases: "development" and "submission". However, these two phases aren't independent or sequential. They represent a cycle, at best.
 
@@ -71,3 +71,75 @@ Maintainers are human too. They have a daily job, a family, etc. They receive mu
 If a submission doesn't follow them, it only increases the burden and the likelihood of it being dropped, even if it had real value. That's why it is important to understand this process, so that we can be a good participant in this community.
 
 It ensures that our time, energy and attention doesn't go wasted, and that starts by ensuring that we don't waste the community's time, energy and attention.
+
+Let's dive into the details.
+
+# The Development Phase
+
+It starts with cloning the Linux kernel source tree (repository). There are multiple source trees, and this is where we will start our journey.
+
+Briefly, there are 4 kinds of trees.
+  1. The mainline tree (which is divided into several release cycles).
+  2. The stable tree (which can be short term, or long-term support).
+  3. The linux-next tree.
+  4. The subsystem-specific trees, which are further divided into maintainer trees and next trees.
+
+To understand their existence, we need to understand how a solution is delivered to the community and what happens once it is stress-tested and accepted.
+
+The kernel is huge, so it is divided into several subsystems. Therefore, every proposed solution is associated with a particular subsystem. Each subsystem is governed by a set of maintainers who have the required domain expertise. These maintainers have their own copy of the source tree, called **maintainer-specific trees**.
+
+When a solution is submitted, the maintainers of the associated subsystem and the people who hold expertise in the associated subjects review the solution. If the solution is accepted, a maintainer merges the solution into their tree.
+
+When the time comes, the maintainers provide these solutions to Linus Torvalds, who merges them into the mainline tree.
+
+This tiered process ensures that the quality of submissions is tested thoroughly and domain expertise ensures that the solution is sound, as at this scale, Linus alone can not be an expert in everything, that's why domain experts, i.e. the maintainers, exists.
+
+---
+
+The Linux kernel uses a loosely time-based, rolling release development model, where a new major kernel release happens every two or three months. This two/three month period is called a ***development cycle***.
+
+A development cycle has two phases.
+  1. ***Merge Window***, where Linus Torvalds accept submissions from the subsystem maintainers. Both bug fixes and new features are accepted here. This lasts for about 2 weeks.
+  2. ***Stabilization***, where the community works on fixing bugs and stabilizing the current mainline tree. A submission that introduces a new features isn't accepted here. This lasts for about 6-8 weeks, and each week, a release candidate is released. This goes up to 6-8 rc releases.
+
+After each development cycle, a new major kernel release happens, which is what becomes the next stable release.
+
+This example is taken from the kernel docs itself.
+
+| Date | Development Cycle |
+| ---- | ----------------- |
+| Sep 15, 2019 | 5.3 mainline release |
+| Sep 30, 2019 | 5.4-rc1, merge window closes |
+| Oct 06, 2019 | 5.4-rc2 |
+| Oct 13, 2019 | 5.4-rc3 |
+| Oct 20, 2019 | 5.4-rc4 |
+| Oct 27, 2019 | 5.4-rc5 |
+| Nov 03, 2019 | 5.4-rc6 |
+| Nov 10, 2019 | 5.4-rc7 |
+| Nov 17, 2019 | 5.4-rc8 |
+| Nov 24, 2019 | 5.4 mainline release |
+
+  - The `v5.3` mainline kernel was released on Sep 15, which became the next stable release.
+  - Sep 16 - Sep 30, which is 2 weeks, is the merge window, where the first release candidate for `v5.4` is worked upon. The output is `v5.4-rc1`.
+  - For the next 7 weeks, the bugs in the current release candidate are resolved and the next candidate is released. This is stopped after the 8th candidate release, which becomes the `v5.4` mainline release.
+  - This release is marked stable and the next development cycle is started.
+
+These stable trees are maintained by Greg KH and Sasha Levin. These stable releases undergo bug fixing and new stable versions are released when substantial changes are accumulated.
+
+So, the current mainline tree is marked by `major.minor-rcN`. This undergoes release cycles and finally becomes `major.minor`, which is considered a stable release. These stable releases undergo bug fixing and new stable versions are named as `major.minor.N`.
+
+---
+
+The development cycle is quite fixed in its functioning, which is obvious. However, submissions are rarely influenced by the development cycle. I mean, if someone sees an opportunity, they act on it. The question is, how we are supposed to manage this continuous influx of submissions alongside the development cycle? This is where **next trees** come into the picture.
+
+When a solution is accepted by a subsystem maintainer, it goes into their own tree. Often times, there is more than one maintainer per-subsystem. This divides the work and reduces the pressure. Every subsystem has a **next tree**, which is updated by the subsystem maintainers with all the new submissions on a regular basis. It is like queue.
+
+Even when the submission is technically accepted by the subsystem maintainers, various automatic bots and CI systems constantly test them regularly. By the time the merge window opens again, the submissions are tested enough and the maintainers forward them to Linus Torvalds. These submissions go from the next tree of the subsystem.
+
+Because they are thoroughly tested both by domain experts and automated systems, these submissions are likely to be accepted, unless they introduce a regression or any other issue, in which case, the submission is sent back for further development.
+
+Achieving this perfection is hard, so exceptions are there. For example, some regressions are left unresolved in order to avoid the delay in the release cycle.
+
+---
+
+You can already notice that being a maintainer is not an easy job at all. It doesn't even look easy, let alone being one. Next we will explore the contributor side of it. That will show you why we need to read those articles to get our submission accepted.
