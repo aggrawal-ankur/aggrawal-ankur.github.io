@@ -27,30 +27,108 @@ The articles mention that the community is flexible, that a mistake is not the e
 
 I understand that these articles are written for everyone, so they can be a bit overwhelming for beginners, and this is what I'd like to start my Linux Kernel contribution journey with. I want to simplify this process for myself and other beginners like me.
 
-Everything here is derived from the articles in the official kernel documentation and my own experience of applying these to get my first patch accepted into the kernel.
+Everything here is derived from the articles in the official kernel documentation and my own experience of applying these to get my first patch accepted into the kernel. However, I want to clarify that I am also a beginner, so it is possible that my understanding of the process is incomplete or incorrect at places, in which case I'd appreciate if you could point it out so that I can correct it.
 
-Let's start our journey into the Linux Kernel.
+***Please note that every step in this journey is equally important. There is no step where you have to pay extra attention as every single step demands it. As we will go through the process, this statement would be automatically proved.***
+
+Before we dive into the process, we have to understand how the Linux kernel is organized from the perspective of its development.
+
+# The Organization of The Kernel
+
+It starts with cloning the Linux kernel source tree (repository). There are multiple source trees, and this is where we will start our journey.
+
+Briefly, there are 4 kinds of trees.
+  1. The mainline tree (which is divided into several release cycles).
+  2. The stable tree (which can be short term, or long-term support).
+  3. The linux-next tree.
+  4. The subsystem-specific trees, which are further divided into maintainer trees and subsystem next tree(s).
+
+To understand their existence, we need to understand how a solution is delivered and what happens once it is stress-tested and accepted.
+
+The kernel is huge, so it is divided into several subsystems. Each subsystem is governed by a set of maintainers who have expertise in that subsystem. These maintainers have their own copy of the source tree, called **maintainer-specific trees**.
+
+Every proposed solution is associated with a particular subsystem. When it is submitted, the relevant subsystem maintainers and other domain experts review the solution. If it has merit, it undergoes scrutiny and is improvised through several iterations and thoroughly tested, before it is accepted by a maintainer who merges it into their tree.
+
+When the time comes, the subsystem maintainers provide these solutions to Linus Torvalds, who merges them into the mainline tree. These mainline trees are then distributed as stable and long-term (LTS) trees, which are managed by Greg KH and Sasha Levin.
+
+This tiered process ensures that each improvement is thoroughly tested and verified by domain experts, as at this scale, Linus alone can not be an expert in everything.
+
+Let's dive deeper into each of these categories of trees.
+
+---
+
+The Linux kernel uses a loosely time-based, rolling release development model, where a new major kernel release happens every two or three months.
+
+This two or three month period is called a ***development cycle***, which is divided into two phases.
+  1. ***Merge Window***, where Linus Torvalds accept submissions from the subsystem maintainers. Both bug fixes and new features are accepted here. This lasts for about 2 weeks.
+  2. ***Stabilization***, where the community works on fixing bugs and stabilizing the current mainline tree. A submission that introduces a new features isn't accepted here. This lasts for about 6-8 weeks, and each week, a release candidate is released. This goes up to 6-8 releases, before the next mainline kernel is released from these changes.
+
+This example is taken from the kernel docs itself.
+
+| Date | Development Cycle |
+| ---- | ----------------- |
+| Sep 15, 2019 | 5.3 mainline release |
+| Sep 30, 2019 | 5.4-rc1, merge window closes |
+| Oct 06, 2019 | 5.4-rc2 |
+| Oct 13, 2019 | 5.4-rc3 |
+| Oct 20, 2019 | 5.4-rc4 |
+| Oct 27, 2019 | 5.4-rc5 |
+| Nov 03, 2019 | 5.4-rc6 |
+| Nov 10, 2019 | 5.4-rc7 |
+| Nov 17, 2019 | 5.4-rc8 |
+| Nov 24, 2019 | 5.4 mainline release |
+
+  - The `v5.3` mainline kernel was released on Sep 15, which became the next stable release.
+  - Sep 16 - Sep 30, which is 2 weeks, is the merge window, where the first release candidate for `v5.4` is worked upon. The output is `v5.4-rc1`.
+  - For the next 7 weeks, the bugs in the current release candidate are resolved and the next candidate is released. This is stopped after the 8th candidate release, which becomes the `v5.4` mainline release.
+  - This release is marked stable and the next development cycle is started.
+
+These stable trees are bug-fix only, and new stable versions are released when substantial changes are accumulated.
+
+**Long term releases** are stable releases selected for long-term maintenance to provide critical bug fixes for older kernel trees. Unlike the regular stable releases which are maintained for a few months, long-term releases are maintained for 2 years or more.
+
+So, the current mainline tree is marked by `major.minor-rcN`. This undergoes release cycles and finally becomes `major.minor`, which is a stable release. These stable releases undergo bug fixing and new stable versions are named as `major.minor.N`. On the other hand, the kernel enters the development cycle again for next release.
+
+---
+
+The mainline kernel stops taking new features after the merge window. That does not imply new submissions can not come. The question is, how we are supposed to manage this continuous influx of submissions alongside the development cycle! This is where the **next trees** come into the picture.
+
+When a solution is accepted by a subsystem maintainer, it goes into their own tree. As discussed, there can be more than one maintainer per-subsystem, so one tree per maintainer.
+
+Every subsystem has a **next tree**, which is updated by its maintainers with all the new submissions they have accepted, on a regular basis. It is like a queue.
+
+Even when the submission is technically accepted by the subsystem maintainers, the kernel is constantly in development, and it is possible that it introduces a problem somewhere else. Various automatic bots and CI systems test them regularly. Moreover, there is a tree called `linux-next` which contains accepted submissions from all the subsystem specific next trees. These automated checks ensure that an improvement doesn't introduce a problem anywhere else in the kernel.
+> *`linux-next` is only used for testing.*
+
+By the time the merge window opens again, the submissions are tested enough and the maintainers forward them to Linus Torvalds. These submissions go from the next tree of the subsystem.
+
+Because they are thoroughly tested both by domain experts and automated systems, these submissions are likely to be accepted, unless they introduce a regression or any other issue, in which case, the submission is sent back for further development.
+
+---
+
+Achieving this perfection is hard, so exceptions exist. For example, some regressions are left unresolved in order to avoid the delay in the release cycle.
+
+You can notice that being a maintainer is not an easy job at all. It doesn't even look easy, let alone being one. Next we will explore the contributor side of it. That will show you why we need to read those articles to get our submission accepted.
+
 
 # The Process At A Glance
 
-The process could be divided into two phases: "development" and "submission", where communication is the central piece.
+The process could be divided into three phases: "development", "submission" and "acceptance", where communication is the central piece.
 
-The communication happens over email, using a mailing list. There are multiple mailing lists. Some of them are general, others are subsystem specific.
+The communication happens over email and all the emails are sent to a mailing list, so they are public, unless one-to-one communication is used. Therefore, it is important for us to be thoughtful while communicating. They are hosted on [*lore.kernel.org*](https://lore.kernel.org/).
 
-Generally, a contribution starts with identifying a problem. This could be done by the contributor alone, or by discussing it with the community to understand the problem better.
+There are multiple mailing lists. Some of them are general, while others are subsystem specific. For example, the `kvm@vger.kernel.org` mailing list is for KVM, while the `stable@vger.kernel.org` mailing list is for stable kernel development.
+> *More on this later.*
 
-The development phase is all about problems and solutions.
-  1. Identify a problem.
-  2. Establish that it really is a problem.
-  3. How the kernel is not addressing it right now.
-  4. Understand the severity of it, and the probable systems affected from it.
-  5. A reliable way to reproduce the problem.
-  6. Coming up with a solution.
-  7. Iterate until it is acceptable.
+Generally, a contribution starts with identifying an area to improve. This could be done by the contributor alone, or by discussing it with the community to understand the problem better.
 
-There is a lot that goes into it, so the docs recommend to hold discussions with the community to ensure that we are on the right track.
+Improving the kernel is not a simple process. Moreover, coming on a solution is not enough; coming on a solution which is acceptable to the community is the next challenge.
 
-Coming onto a solution is not enough. Coming on to the one which is acceptable is equally important.
+The improvement has to survive the scrutiny of a community which is filled with various domain experts with years and decades of experience, along with automated systems that are engineered to ensure that additions made to the kernel are safe enough not to break it.
+
+Therefore, it is advised to hold discussions with the community throughout the process to ensure that we are on the right track. It is possible that what we consider an improvement is already present somewhere in the kernel, or it goes against the principles of the kernel, and these domain experts point it out, so that everyone involved in the process spends their finite time, energy and attention on the right thing.
+
+Hence, kernel development is an iterative process.
 
 Once we have a solution, we move on to the next phase, i.e. communicating it with the community.
 
@@ -82,101 +160,54 @@ It ensures that our time, energy and attention doesn't go wasted, and that start
 
 Let's dive into the details.
 
----
+# The Development Phase (Code Principles)
 
-It starts with cloning the Linux kernel source tree (repository). There are multiple source trees, and this is where we will start our journey.
+It starts with a motivated and disciplined individual to improve a part of the Linux kernel. These attributes are quintessential here.
 
-Briefly, there are 4 kinds of trees.
-  1. The mainline tree (which is divided into several release cycles).
-  2. The stable tree (which can be short term, or long-term support).
-  3. The linux-next tree.
-  4. The subsystem-specific trees, which are further divided into maintainer trees and subsystem next tree(s).
+It starts with identifying an area to improve. The improvement could be a bug fix, a missing feature, a performance issue, anything.
 
-To understand their existence, we need to understand how a solution is delivered to the community and what happens once it is stress-tested and accepted.
+Next comes understanding that improvement. Asking a few questions help here immensely.
+  1. What is the severity of it?
+  2. What systems are probably affected from it?
+  3. How the kernel is not addressing it right now?
+  4. Does the kernel already have the associated code, but somewhere else in the kernel?
 
-The kernel is huge, so it is divided into several subsystems. Therefore, every proposed solution is associated with a particular subsystem. Each subsystem is governed by a set of maintainers who have the required domain expertise. These maintainers have their own copy of the source tree, called **maintainer-specific trees**.
+These questions help to understand the idea better.
 
-When a solution is submitted, the maintainers of the associated subsystem and the people who hold expertise in the associated subjects review the solution. If the solution is accepted, a maintainer merges the solution into their tree.
+The next step is to gather all the information that would be helpful while communicating this improvement with the community. This includes
+  1. A well researched argument.
+  2. A reliable way to reproduce the problem.
+  3. Statistics, benchmarks, logs, and anything to strengthen our proposed idea.
+  4. A proposed solution that is in line with the expected standards. It doesn't have to be the best, and the docs warn to not be too attached to your solution, as it is certain to be improved by the community's feedback.
+  5. Test the solution and quantify the improvements the proposed solution makes, with logs and benchmarks.
+  6. The solution must be reproducible by others.
+  7. Potential gotchas that you have skipped or aren't sure about because it is not your domain expertise.
 
-When the time comes, the maintainers provide these solutions to Linus Torvalds, who merges them into the mainline tree.
+It is possible that we might not be able to establish everything ourselves. The docs recommend to open a discussion with the community, before diving further into it. This is useful to direct your time, energy and attention on problems that are really problems in the view of the community.
 
-This tiered process ensures that the quality of submissions is tested thoroughly and domain experts ensure that the solution is sound, as at this scale, Linus alone can not be an expert in everything, that's why domain experts, i.e. the maintainers, exists.
+Because there are so many people contributing to the kernel, it is possible that someone is already working on it, so it is recommended to check the mailing list before going any further. It is also possible for your communication to get lost for a variety of reasons, in which case, it is recommended to keep honing your idea and keep the communication line open.
 
----
+The community gives us feedback and we take it to improve the solution. It is possible that the communication was before any solution, so we start to work on the solution.
 
-The Linux kernel uses a loosely time-based, rolling release development model, where a new major kernel release happens every two or three months. This two/three month period is called a ***development cycle***.
+The significance of an improvement is dependent on a lot of factors. There are minute changes, or one line changes, or changes that touch multiple files. However, a meaningful improvement always requires you to understand the code base, so it is always rewarding in that sense.
 
-A development cycle has two phases.
-  1. ***Merge Window***, where Linus Torvalds accept submissions from the subsystem maintainers. Both bug fixes and new features are accepted here. This lasts for about 2 weeks.
-  2. ***Stabilization***, where the community works on fixing bugs and stabilizing the current mainline tree. A submission that introduces a new features isn't accepted here. This lasts for about 6-8 weeks, and each week, a release candidate is released. This goes up to 6-8 rc releases.
+Ensure that the change follows the standards established by the kernel. If it doesn't follow them, it is likely to be rejected, and the community is very clear about it. Then we prepare to send it to the community for a review.
 
-After each development cycle, a new major kernel release happens, which is what becomes the next stable release.
+As discussed, perfection is hard to achieve, so we aim for the best.
 
-This example is taken from the kernel docs itself.
+# Engineering The Patch (and send)
 
-| Date | Development Cycle |
-| ---- | ----------------- |
-| Sep 15, 2019 | 5.3 mainline release |
-| Sep 30, 2019 | 5.4-rc1, merge window closes |
-| Oct 06, 2019 | 5.4-rc2 |
-| Oct 13, 2019 | 5.4-rc3 |
-| Oct 20, 2019 | 5.4-rc4 |
-| Oct 27, 2019 | 5.4-rc5 |
-| Nov 03, 2019 | 5.4-rc6 |
-| Nov 10, 2019 | 5.4-rc7 |
-| Nov 17, 2019 | 5.4-rc8 |
-| Nov 24, 2019 | 5.4 mainline release |
+The overall solution (the code diff, logs, benchmarks, ideas, questions, etc) that we send to the mailing list is called a patch.
 
-  - The `v5.3` mainline kernel was released on Sep 15, which became the next stable release.
-  - Sep 16 - Sep 30, which is 2 weeks, is the merge window, where the first release candidate for `v5.4` is worked upon. The output is `v5.4-rc1`.
-  - For the next 7 weeks, the bugs in the current release candidate are resolved and the next candidate is released. This is stopped after the 8th candidate release, which becomes the `v5.4` mainline release.
-  - This release is marked stable and the next development cycle is started.
+# After The First Patch (and beyond)
 
-These stable trees are bug-fix only, and maintained by Greg KH and Sasha Levin. These stable releases undergo bug fixing and new stable versions are released when substantial changes are accumulated.
+Now the patch has to survive the community review. Because of the number of domain experts, the patch is heavily scrutinized for probable regressions and edge cases, which is a good thing.
 
-**Long term releases** are stable releases selected for long-term maintenance to provide critical bug fixes for older kernel trees. Unlike the regular stable releases which are maintained for a few months, long-term releases are maintained for 2 years or more.
-
-So, the current mainline tree is marked by `major.minor-rcN`. This undergoes release cycles and finally becomes `major.minor`, which is considered a stable release. These stable releases undergo bug fixing and new stable versions are named as `major.minor.N`.
-
----
-
-The development cycle is quite fixed in its functioning, which is obvious. However, submissions are rarely influenced by the development cycle. I mean, if someone sees an opportunity, they act on it. The question is, how we are supposed to manage this continuous influx of submissions alongside the development cycle? This is where **next trees** come into the picture.
-
-When a solution is accepted by a subsystem maintainer, it goes into their own tree. Often times, there is more than one maintainer per-subsystem. This divides the work and reduces the pressure. Every subsystem has a **next tree**, which is updated by the subsystem maintainers with all the new submissions on a regular basis. It is like queue.
-
-Even when the submission is technically accepted by the subsystem maintainers, the kernel is constantly in development, and it is possible that it introduces a problem somewhere else. Various automatic bots and CI systems test them regularly. Moreover, there is a tree called `linux-next` which contains submissions from all the subsystem specific next trees. These automated checks ensure that a submission doesn't introduce a problem anywhere else in the kernel.
-
-By the time the merge window opens again, the submissions are tested enough and the maintainers forward them to Linus Torvalds. These submissions go from the next tree of the subsystem.
-
-Because they are thoroughly tested both by domain experts and automated systems, these submissions are likely to be accepted, unless they introduce a regression or any other issue, in which case, the submission is sent back for further development.
-
----
-
-Achieving this perfection is hard, so exceptions do exist. For example, some regressions are left unresolved in order to avoid the delay in the release cycle.
-
-You can notice that being a maintainer is not an easy job at all. It doesn't even look easy, let alone being one. Next we will explore the contributor side of it. That will show you why we need to read those articles to get our submission accepted.
-
-# The Development Phase
-
-A change (and everything around it) = Patch
-
-It starts with a motivated and disciplined individual to improve a part of the Linux kernel. As we will go through the process, we will realize that motivation and discipline are quintessential here.
-
-It starts with identifying a place to improve the kernel. It could be a bug, a missing feature, a performance issue, anything.
-
-After that comes understanding it. As we will go through the process, we will understand its rigour. That's why, it is really important that what we consider to be an improvement is actually one. It is possible that we might not be able to establish that ourselves, in which case, we take help from the community.
-
-Once it is established that the area we are targeting to improve is valid, we move on to the development phase. We think about the problem and design a solution. Sometimes, the actual change is as small as a single line of change, other times it is really significant. But to be able to make those changes, we have to understand the codebase properly. So, it is always a journey filled with learning.
-
-Once the change is ready, we test it locally and refine it. Then we ensure that the change follows the standards established by the kernel. If it doesn't follow them, it is likely to be rejected, and the kernel documentation is very straightforward about it. This is one of the things that the docs really stress upon, and we already understand the why behind it.
-
-Once we have established that the change is in the desirable shape, we prepare to send it to the community for a review. This happens over email. All the emails are public on mailing lists, so anyone can read them, not just the recipients. This is one reason why we have to be careful while crafting a patch, because it will be public forever. As discussed, perfection is hard to achieve, so we try to be as good as possible.
-
-Now the patch has to survive the community review. Because of the number of domain experts, the patch is heavily scrutinized for probable regressions and edge cases, which is a good thing. However, sometimes, the feedback can be a little overwhelming, or can look like too blunt. As the docs say, the community is remarking your work, not you as a person. I mean, that's what a review is about. If it is good, it is good. If it is bad, it is bad. That's it. Taking that advice and improving the patch is what we do.
+However, sometimes, the feedback can be a little overwhelming, or can look like too blunt. As the docs say, the community is remarking your work, not you as a person. I mean, that's what a review is about. If it is good, it is good. If it is bad, it is bad. That's it. Taking that advice and improving the patch is what we do.
 
 The length of this process is variable. For minor fixes, it could be a few days. For more significant changes, it could take weeks or months. Sometimes, it could take years. Yeah, it is not an overstatement.
 
-This process could also be affected by things like maintainer availability, maintainer's workload, merge window, holidays, etc, apart from the quality and complexity of the patch itself. Remember, the maintainer has a lot on their plate. It is not just about seeing your patch. There are lots of patches to start with, then their office work, other kernel related work, family, etc. So, even if you craft a good patch, it is still very much possible to get unnoticed.
+This process could also be affected by things like maintainer availability, workload, merge window, holidays, etc, apart from the quality and complexity of the patch itself. Remember, the maintainer has a lot on their plate. It is not just about seeing your patch. There are lots of patches to start with, then their office work, other kernel related work, family, etc. So, even if you craft a good patch, it is still very much possible to get unnoticed.
 
 Understanding this part prevents you from scratching your head in frustration and doubting yourself. You can do everything right and yet get unnoticed.
 
@@ -187,3 +218,7 @@ It is possible that your patch gets lost, but patchwork helps you with that. We 
 Feedback is the core of a patch review. It is possible that the feedback is negative enough that we have to change substantial parts of our change. This could be frustrating and saddening, and the docs specifically warn about it. It is important to focus on the problem itself, whatever change leads to a solution.
 
 Don't be hesitant to ask questions.
+
+# After Acceptance
+
+# Comms
