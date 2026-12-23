@@ -4,7 +4,7 @@ publishDate: "2026-12-21"
 # updatedDate: "2026-M-D"
 description: "A guide by a beginner for a beginner."
 tags: [ linux ]
-draft: false
+draft: true
 ---
 
 # Premise
