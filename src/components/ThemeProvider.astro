@@ -2,7 +2,7 @@
 <script is:inline>
   (() => {
     try {
-      const valid = ["eink", "glacier", "sage", "twilight", "steel", "light"];
+      const valid = ["eink", "glacier", "sage", "twilight", "steel", "espresso", "rosewood", "obsidian", "nordic", "light"];
       const s = localStorage.getItem("theme") || localStorage.getItem("reading_palette");
       document.documentElement.dataset.theme = s && valid.includes(s) ? s : "eink";
 
@@ -23,7 +23,7 @@
     requestAnimationFrame(() => document.documentElement.classList.add("theme-ready"));
   });
 
-  const validThemes = ["eink", "glacier", "sage", "twilight", "steel", "light"];
+  const validThemes = ["eink", "glacier", "sage", "twilight", "steel", "espresso", "rosewood", "obsidian", "nordic", "light"];
 
   function setTheme(newTheme) {
     if (!validThemes.includes(newTheme)) return;

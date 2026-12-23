@@ -97,11 +97,11 @@ export const expressiveCodeOptions: AstroExpressiveCodeOptions = {
     },
   },
   themeCssSelector(theme) {
-    if (theme.name === "github-dark-dimmed") return "[data-theme='eink'], [data-theme='dark'], :root:not([data-theme])";
+    if (theme.name === "github-dark-dimmed") return "[data-theme='eink'], [data-theme='dark'], [data-theme='espresso'], [data-theme='obsidian'], :root:not([data-theme])";
     if (theme.name === "material-theme-ocean") return "[data-theme='glacier']";
     if (theme.name === "material-theme-darker") return "[data-theme='sage']";
-    if (theme.name === "dracula") return "[data-theme='twilight']";
-    if (theme.name === "material-theme-palenight") return "[data-theme='steel']";
+    if (theme.name === "dracula") return "[data-theme='twilight'], [data-theme='rosewood']";
+    if (theme.name === "material-theme-palenight") return "[data-theme='steel'], [data-theme='nordic']";
     if (theme.name === "github-light") return "[data-theme='light']";
     return `[data-theme='${theme.name}']`;
   },
