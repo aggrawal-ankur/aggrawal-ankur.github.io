@@ -163,7 +163,7 @@ Once we have the `v1`, we move on to the next phase.
 
 # Engineering The Patch
 
-Now we prepare our improvement to receive feedback from the community. We gather all the information that strengthens our suggestive improvement. This includes
+Now we prepare our improvement to receive feedback from the community. We gather all the information that strengthens our suggested improvement. This includes
   1. A well researched argument.
   2. A reliable way to reproduce the problem.
   3. Statistics, benchmarks, logs, and anything to prove that the deficit is true.
@@ -177,19 +177,34 @@ This is what we call a **patch**.
 
 ---
 
-There are lots of people looking to contribute, so naturally the volume of conversations is HUGE. It is not unusual for your message to get lost and the docs are very clear about this. There are a lot of things that can affect this.
+Creating a patch is probably an engineering challenge in itself, for a beginner, at least. There is an awful lot of rules to keep in mind while creating a patch. This can easily become a source of frustration, therefore, it is important to understand why these rules exist in the first place.
 
-These maintainers are humans too. They have a job, a family, hobbies, "me" time, etc. Kernel development is one such thing, where they have responsibilities beyond looking at the proposed improvements. After this, there are lots of people contributing to the kernel, so the volume of improvements is huge. Inside that volume are lower and higher priority items.
+## The Why Behind The Rules
 
-Personal issues, health, holidays, merge window time, etc, further affect this. We can do everything right and still get unnoticed, and the docs are very clear about this. So, it is important for us to be not emotionally attached with it.
+There are lots of people contributing to the kernel, so naturally the volume of both patches and normal discussions is HUGE. It is not unusual for our patch or message to get lost, and the docs are very clear about this. There are a lot of things that can affect this.
 
-Then how we are supposed to stand out? The only thing that is in our control is to follow the rules established by the community to the best of our ability and be ***responsibly persistent***. The rest is simply not in our control.
+The maintainers and the people reviewing our patch are humans too. They have a day job, a family, hobbies, "me" time, etc. Kernel development is one such thing, where they have responsibilities beyond looking at the proposed improvements. There are lots of people contributing to the kernel, so the volume of conversations is huge. Inside that volume are general discussions and patches, which can be organized into lower and higher priorities.
 
-Our submission should require minimum effort for the community to open it. That's the first step. The contents should be structured such that it can be understood quickly. That's the second step. Rest depends on the community.
+Personal issues, health, holidays, merge window time, other managerial work, etc., further affect this. We can do everything right and still get unnoticed, and the docs are very clear about this. So, it is important for us to be not emotionally attached with the process. That is a recipe for unnecessary emotional turmoil.
+
+Then how we are supposed to stand out? The only thing that is in our control is to follow the rules established by the community to the best of our ability and be ***responsibly persistent***.
+
+Our submission should require minimum efforts for the community to open it. That's the first step. The patch should be structured as expected, and easy to understand. That's the second step. The rest is simply not in our control.
 
 If a submission doesn't follow them, it only increases the likelihood of being dropped, even if it had real value. That's why it is important to understand this process, so that we can be a good participant in this community.
 
 As discussed, perfection is hard to achieve, so we aim for the best.
+
+---
+
+There are lots of guidelines, and they are broadly organized into "coding style" and "patch submission". The lists are quite exhaustive, but could be easily organized into two broad categories.
+  1. General guidelines that are applicable regardless of "beginner vs expert", or "simple vs complex".
+  2. Guidelines specific to a particular thing, which are applicable only when that thing is involved, either actively or passively.
+
+Understanding this categorization is really helpful to navigate this sea of rules.
+
+##
+
 
 # After The First Patch
 
