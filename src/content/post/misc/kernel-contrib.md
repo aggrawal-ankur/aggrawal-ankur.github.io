@@ -27,7 +27,9 @@ The articles mention that the community is flexible, that a mistake is not the e
 
 I understand that these articles are written for everyone, so they can be a bit overwhelming for beginners, and this is what I'd like to start my Linux Kernel contribution journey with. I want to simplify this process for myself and other beginners like me.
 
-Everything here is derived from the articles in the official kernel documentation and my own experience of applying these to get my first patch accepted into the kernel. However, I want to clarify that I am also a beginner, so it is possible that my understanding of the process is incomplete or incorrect at places, in which case I'd appreciate if you could point it out so that I can correct it.
+Everything here is derived from the articles in the official kernel documentation and my own experience of applying these to get my first patch accepted into the kernel. Everything I have said here is already mentioned there. My only contribution is a phrasing which is more suited for beginners.
+
+Also, I am a beginner too, so it is possible that my understanding of the process is incomplete or incorrect at places, in which case I'd appreciate if you could point it out so that I can correct it.
 
 ***Please note that every step in this journey is equally important. There is no step where you have to pay extra attention as every single step demands it. As we will go through the process, this statement would be automatically proved.***
 
@@ -169,9 +171,9 @@ Now we prepare our improvement to receive feedback from the community. We gather
   3. Statistics, benchmarks, logs, and anything to prove that the deficit is true.
   4. A proposed solution that is in line with the expected standards. It doesn't have to be the best, and the docs warn to not be too attached to your solution, as it is certain to be improved by the community's feedback.
   5. Test the solution and quantify the improvements the proposed solution makes, with logs and benchmarks.
-  6. The solution must be reproducible by others.
+  6. Provide tests to reproduce the claimed results.
   7. There must be zero warnings when the kernel is built.
-  8. Potential gotchas that you have skipped or aren't sure about because it is not your domain expertise.
+  8. List all the potential gotchas that we have skipped or aren't sure about because it is not our domain expertise.
 
 This is what we call a **patch**.
 
@@ -203,8 +205,65 @@ There are lots of guidelines, and they are broadly organized into "coding style"
 
 Understanding this categorization is really helpful to navigate this sea of rules.
 
-##
+## Rules For Code
 
+We have discussed 8 points so far, and the culmination of these points is the code. In the end, it is the code that gets examined with the highest scrutiny, and it is the code that gets merged. Everything else just supports it. Therefore, its quality must be in line with the kernel's expected standard.
+
+While there is a proper coding style, you are likely to come across files which are not in par with it. There is no clarity about that, but the docs advise us not to take these rules as mere advisory. Make sure to follow them to make everyone's life easier.
+
+Technically, the code that is not in par with the coding style is also a thing we can improve, but these improvements, i.e. formatting changes, aren't welcome on their own. Bundling them with a substantial change is welcomed. Pure coding style fixes are generally not welcomed.
+
+The coding style is not an ultimatum to be followed verbatim. We are certain to find ourselves in situations where following it only makes things worse. If there is a good reason to avoid a particular rule, go for it. But don't take it as an invitation to ignore the coding style. Try to follow as much as it is possible.
+
+These rules are defined across two files and I recommend you to read them yourself, especially the second one. I am saying this because the second one has probably the most light-hearted tone. It is free from pretty words, but also not daunting at all. After all, it is written by Linus himself.
+
+  1. [Getting the code right](https://www.kernel.org/doc/html/latest/process/4.Coding.html).
+  2. [Linux kernel coding style](https://www.kernel.org/doc/html/latest/process/coding-style.html).
+
+---
+
+If you think it is overwhelming, it is only half of it. Let's look at the remaining half, and we will talk about this "overwhelm" after it is complete.
+
+Once we have the code, we have to create the patch.
+
+## Rules For Patch
+
+A patch should be **simple**. It should be about one atomic thing. If the improvement is big enough, split it into a series of patches. Split the changes in a way it makes sense, not just randomly. As the docs mention, it is a problem of its own, and developers learn by doing it.
+
+Each patch in a series must be self-contained, so that if a particular patch in the series is not favorable, it can be rejected without affecting others.
+
+Every single patch in a series must build the kernel cleanly. It shouldn't be that the whole patch series is required to build the kernel successfully. If our patch series is interrupted in the middle, the kernel shouldn't be in a broken state.
+
+## Making The Life Easier
+
+As you can see, there are lots of rules, so it feels overwhelming. However, we can learn these rules progressively, and with time, they will become second nature.
+
+The community is aware of this, and they have developed solutions to make this easier. There are many such tools. We will discuss the ones that are helpful while starting out.
+
+1. The source tree has a `.clang-format` file, which contains these style rules. We can use this file with `git clang-format` to format our code.
+2. The source tree has an `.editorconfig` file that tells an editor to use certain style rules, like tab size, indentation style, end of line, etc. Using them helps us to write code that is already in par with the coding style to some extent.
+
+# Sending The First Patch and Beyond
+
+While the tools appear to make the process slightly easier, they are not enough to remove the stress of crafting a good patch enough that we could actually hit the send button.
+
+It is normal, especially for more complex patches, where perfection is even harder to achieve. For simple patches, it might not be a big issue, unless you are a first-timer, which we are.
+
+The docs recommend us to send the patch, even when it is not technically complete. Gaining feedback and steering the work towards completion is completely acceptable, especially for complex improvements.
+
+Therefore, it is recommended to post in-progress work as well. It is also recommended to link a git-tree so interested developers could catch up with your work at any time.
+
+## Communication Medium
+
+The communication happens over email. For patches, we normally use `git send-email` to send a patch directly from the terminal. For normal communication, we use the email client directly.
+
+Why email and not something modern, like GitHub? Well, Linux is older than GitHub. By the time GitHub came into picture, the community had already established its workflows. But we can't say with surety.
+
+All the communication is public as the emails are sent to certain mailing lists as well, to archive the communication for future reference. So, it is really important to **think** before writing.
+
+There are various mailing lists, some are general, others are specific to a subsystem. For example:
+  1. `linux-kernel@vger.kernel.org` is the general mailing list.
+  2. `kvm@vger.kernel.org` is the KVM mailing list.
 
 # After The First Patch
 
@@ -241,3 +300,7 @@ However, it is not all RED. The community is friendly and supportive. However, e
 That's what those articles are for. That's why those articles are so long and detailed, so that they can inform us with everything that is expected by the community.
 
 Often times, the root of all the frustration and agony is that we didn't go through the expected rules properly.
+
+Remember that this is not an exhaustive guide. There is a lot more stuff, especially stuff that is relevant to a particular thing. Those are intentionally skipped. For example:
+  1. [Submitting Devicetree (DT) binding patches](https://www.kernel.org/doc/html/latest/devicetree/bindings/submitting-patches.html).
+  2. [Maintainers themselves have preference for their subsystem](https://www.kernel.org/doc/html/latest/process/maintainer-handbooks.html).
