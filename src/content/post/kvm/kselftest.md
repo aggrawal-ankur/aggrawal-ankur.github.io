@@ -2,7 +2,7 @@
 title: "Understanding The KVM Selftests"
 publishDate: "2026-12-28"
 # updatedDate: "2026-M-D"
-description: "An in-depth account of the kvm-selftests framework."
+description: "An in-depth account of the kvm-selftests framework. It is written during the `v7.4.0-rc7` to `v7.` mainline releases."
 tags: [ linux ]
 draft: true
 ---
@@ -32,32 +32,98 @@ While it is helpful in understanding KVM, whether it'd useful from the perspecti
 
 ---
 
-Therefore, the goal of this text is to understand the design of the KVM selftests.
-> *This text is written during the `v7.4.0-rc7` to `v7.` mainline releases.*
+The kselftest framework is divided into two parts.
+  1. The general infrastructure, shared by every subsystem with kselftests. It is defined in `root/tools/testing/selftests`.
+  2. The kselftests for each subsystem. For example, the kselftests for the KVM subsystem are defined in `root/tools/testing/selftests/kvm`.
 
-# Jump In
+Let's start with the general kselftest infrastructure.
 
-Our journey starts into `root/tools/testing/selftests/kvm`, which is organized as follows:
-  1. A directory for common operations and test utilities (`lib/`), which is further divided into arch-specific code and general code.
-  2. A directory for header files (`include`), which is further divided into arch-specific directories and general headers.
-  3. Arch directories containing arch-specific tests (`arm64`, `loongarch`, `riscv`, `s390` and `x86`).
-  4. General tests applicable to all the architectures.
-  5. There is a directory named `libvfio`, which is not relevant yet, so skipped.
-  6. `config`, `Makefile` and `Makefile.kvm` are related to building these tests.
+# General Kselftest Infrastructure
 
-The `root/tools/testing/selftests` directory includes the general selftests infrastructure, shared by all the subsystems.
-  1. `kselftest_install.sh` installs the built binaries AND THE `run_kselftest.sh` script into a clean directory. By default, binaries exist along side the source and other build files (.c and .o).
-  2. `gen_kselftest_tar.sh` is used by CI software to create a tarball of the built tests and the `run_kselftest.sh` script.
-  3. `run_kselftest.sh` is a shell script that runs the built tests.
-  4. `kselftest_deps.sh` are the dependencies of these test binaries.
-  5. `kselftest.h` and `kselftest_harness.h`
-  6. `kselftest_module.h`
+These files constitutes the general kselftest framework, where `kselftest.h` and `kselftest_harness.h` are the core files and the rest of them are utilities.
 
-***Note: This text only explores the x86 suite.***
+Below is a brief description of these files.
+
+| File | Description |
+| ---- | ----------- |
+| `kselftest_install.sh` | By default, test binaries exist along side the source and other build files (.c and .o). This script installs the built binaries and the `run_kselftest.sh` script into a separate directory. |
+| `gen_kselftest_tar.sh` | It is used to create a tarball of the `run_kselftest.sh` script and the test binaries. Used by CI software. Not relevant here. |
+| `run_kselftest.sh`  | It runs all the test binaries relevant on the machine. |
+| `kselftest_deps.sh` | It evaluates all the dependencies of the test binaries. [MORE] |
+| `kselftest.h` |
+| `kselftest_harness.h` |
+| `kselftest_module.h`  |
+
+Let's dive into `kselftest.h`
+
+## kselftest.h
+
+***Open kselftest.h and read this text alongside.***
+
+Every test is organized into a category after its execution is completed. There are 6 categories in which the result of a test is organized.
+
+| Result | Macro | Value |
+| ------ | ----- | ----- |
+| The test passed. | `KSFT_PASS`  | 0 |
+| The test failed. | `KSFT_FAIL`  | 1 |
+| A test that was expected to fail failed. | `KSFT_XFAIL` | 2 |
+| A test that was expected to fail passed. | `KSFT_XPASS` | 3 |
+| A test was skipped. | `KSFT_SKIP`  | 4 |
+| An error occurred. | NA | NA |
+
+When `run_kselftest.sh` is used to run all the tests, `struct ksft_count` tracks the results and organize them into a conclusive metric.
+```c
+struct ksft_count {
+  unsigned int ksft_pass;
+  unsigned int ksft_fail;
+  unsigned int ksft_xfail;
+  unsigned int ksft_xpass;
+  unsigned int ksft_xskip;
+  unsigned int ksft_error;
+};
+```
+> *I am not sure why it is called `ksft_xskip` and not `ksft_skip`.*
+
+`ksft_cnt` is the runtime variables, initialized on static storage.
+
+`ksft_test_num()` returns the total tests.
+
+`ksft_inc_{pass, fail, xfail, xpass, xskip, error}_cnt()` functions increment the corresponding fields in `ksft_count`.
+
+`ksft_get_{pass, fail, xfail, xpass, xskip, error}_cnt()` functions retrieves the corresponding fields in `ksft_count`.
+
+`ksft_print_header()` mentions a term called "TAP". It stands for ***Test Anything Protocol***. The Kselftest framework uses "TAP version 13", the specification for which is at [*testanything.org*](https://testanything.org/tap-version-13-specification.html). The kernel has extended it and calls it `KTAP, version 1`. It is defined [*here*](https://docs.kernel.org/dev-tools/ktap.html).
+
+I recommend reading them. They are almost the same, so you can read only KTAP and you'd be good. Internalize the format, as that's what visible when we use:
+> *Some things might not make sense, so don't force it. It's not a necessity.*
+
+```bash
+make -C tools/testing/selftests/kvm run_tests
+```
+
+I know it's early, but I recommend you to run this command in the root of the source tree. No qemu, not anything. Just run it and let it print some output, then `[CTRL+C]` it. That's the exact output discussed in the specification.
+
+Now read the remaining header file. You will come across the functions that are responsible to generate this output. You don't have to understand them line-by-line, although they are very straightforward, except the ones that involves the var-arg functions, which are used by variadic functions. Don't worry about them.
 
 ---
 
-The core of the KVM selftests framework is in the `include/` and `lib` directories.
+Let's dive into `kselftest_harness.h`.
+
+## kselftest_harness.h
+
+
+
+
+# KVM Kselftests
+
+| File | Description |
+| ---- | ----------- |
+| `lib/` | It defines common operations and test utilities; further divided into arch-specific code and general code. |
+| `include/` | Directory for header files; further divided into arch-specific directories and general headers. |
+| `arm64`, `loongarch`, `riscv`, `s390` and `x86` | Arch directories containing arch-specific tests. |
+| `./*.c` | General tests applicable to all the architectures. |
+| `libvfio/` | Not relevant yet. |
+| `config`, `Makefile` and `Makefile.kvm` | Related to building tests. |
 
 # Running These tests
 
