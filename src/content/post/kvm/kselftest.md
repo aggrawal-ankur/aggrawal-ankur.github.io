@@ -50,8 +50,8 @@ Below is a brief description of these files.
 | `gen_kselftest_tar.sh` | It is used to create a tarball of the `run_kselftest.sh` script and the test binaries. Used by CI software. Not relevant here. |
 | `run_kselftest.sh`  | It runs all the test binaries relevant on the machine. |
 | `kselftest_deps.sh` | It evaluates all the dependencies of the test binaries. [MORE] |
-| `kselftest.h` |
-| `kselftest_harness.h` |
+| `kselftest.h` | *More on this below.* |
+| `kselftest_harness.h` | *More on this below.* |
 | `kselftest_module.h`  |
 
 Let's dive into `kselftest.h`
@@ -107,12 +107,40 @@ Now read the remaining header file. You will come across the functions that are 
 
 ---
 
+Therefore, `kselftest.h` is about printing the details of a test binary execution in the TAP v13 (or KTAP v1) format.
+
+If we scroll back to the top, the description recommends `kselftest_harness.h` instead, as that's where the actual test framework exists, which includes `kselftest.h` for organizing the status of a test after its execution. However, it is not mandatory, and we will see the why soon.
+
 Let's dive into `kselftest_harness.h`.
 
 ## kselftest_harness.h
 
+This header file implements the actual testing framework.
+
+As mentioned already, it includes `kselftest.h`, and if we search for `ksft_`, we'd find a pretty decent number of occurrences, which further proves that it is used for organizing the status of a test after its execution.
+
+Apart from `kselftest.h`, there are a bunch of other files as well, where `poll.h` and `sys/wait.h` are particularly interesting. As we will advance into the file, we will get to know about them.
+
+`TH_*` stands for "test harness log".
+
+By default, logging is enabled, but we can disable it by setting `TH_LOG_ENABLED` to 0.
+
+`TH_LOG` is a variadic macro, used to write logs to `TH_LOG_STREAM`, i.e. `stderr`. If you understand variadics, good for you. If you don't understand them, don't worry, the sorcery is not related with them. It is basically:
+```c
+#define TH_LOG(fmt, ...)    (      \
+  if (TH_LOG_ENABLED)              \
+    __TH_LOG(fmt, ##__VA_ARGS__);  \
+)
+```
+
+> *If you want to know why the header file uses the weird version, read this [GitHub Gist](https://gist.github.com/aggrawal-ankur/6a46bc0096bcdee7a4abad6c4c0576db).*
+
+`TH_LOG` calls `__TH_LOG`, which does the actual job. `__FILE__` and `__LINE__` are resolved by the C preprocessor to the filename and the exact line where the macro was invoked, respectively.
 
 
+
+
+---
 
 # KVM Kselftests
 
@@ -173,3 +201,15 @@ make kernelversion
 ```
 
 There are a number of ways to run these tests, or the kernel, in general, to test our changes. I have discussed them properly [here]().
+
+
+---
+
+# Scratch Space
+
+Test binary (1 .c file → 1 executable): When run_tests runs the suite, each binary (e.g., sync_regs_test) is 1 top-level test (ok 105 selftests: kvm: sync_regs_test).
+
+Subtests / test cases (inside that binary):
+  - In kselftest_harness.h, each TEST(name) or TEST_F(fix, name) is 1 subtest (one struct __test_metadata in a linked list, forked and run as its own case).
+  - In kselftest.h-only tests, the author manually calls ksft_test_result_pass(...) for each subtest (10 / 10 tests passed).
+
