@@ -48,9 +48,10 @@ Let's dive into the Kselftest Framework.
 
 # The Kselftest Framework
 
-This framework is implemented across multiple directories and files, the root of which is `tools/testing/selftests`.
-```
-tools/testing/selftests
+It is primarily implemented in `tools/testing/selftests/.`, but there are two more directories.
+```bash
+# The core implementation
+tools/testing/selftests/
 ├── gen_kselftest_tar.sh
 ├── kselftest_install.sh
 ├── kselftest_harness.h
@@ -58,49 +59,49 @@ tools/testing/selftests
 ├── run_kselftest.sh
 └── ....
 
+# KTAP (more on this later) helpers for non-C, shell-script selftests.
 ├── kselftest/
 ├──── ksft.py
 ├──── ktap_helpers.sh
 ├──── runner.sh
 └──── ....
 
+# Tests the Kselftest Framework itself.
 ├── kselftest_harness/
 ├──── harness-selftest.c
 ├──── harness-selftest.expected
-├──── harness-selftest.sh
 └──── ....
 ```
 
-These files constitutes the general kselftest framework, where `kselftest.h` and `kselftest_harness.h` are the core files and the rest of them are utilities.
+The primary implementation is restricted in `kselftest.h` and `kselftest_harness.h`, while the rest of the files are utilities on top of them.
 
-Below is a brief description of these files.
+Below is a brief description of the relevant files.
 
 | File | Description |
 | ---- | ----------- |
 | `kselftest_install.sh` | By default, test binaries exist along side the source and other build files (.c and .o). This script installs the built binaries and the `run_kselftest.sh` script into a separate directory. |
 | `gen_kselftest_tar.sh` | It is used to create a tarball of the `run_kselftest.sh` script and the test binaries. Used by CI software. Not relevant here. |
 | `run_kselftest.sh`  | It runs all the test binaries relevant on the machine. It uses `runner.sh`. |
-| `kselftest.h` | *More on this below.* |
-| `kselftest_harness.h` | *More on this below.* |
 
-Let's dive into `kselftest.h`
+
+Let's dive into `kselftest.h`.
+
+***I recommend opening `kselftest.h` (and `kselftest_harness.h` later) and read this text alongside.***
 
 ## kselftest.h
 
-***Open kselftest.h and read this text alongside.***
-
-Every test is organized into a category after its execution is completed. There are 6 categories in which the result of a test is organized.
+A test is one executable binary that contains one or more sub-tests. The results of these sub-tests is categorized into one of the 6 categories.
 
 | Result | Macro | Value |
 | ------ | ----- | ----- |
 | The test passed. | `KSFT_PASS`  | 0 |
 | The test failed. | `KSFT_FAIL`  | 1 |
-| A test that was expected to fail failed. | `KSFT_XFAIL` | 2 |
-| A test that was expected to fail passed. | `KSFT_XPASS` | 3 |
+| A test that was expected to fail "failed". | `KSFT_XFAIL` | 2 |
+| A test that was expected to fail "passed". | `KSFT_XPASS` | 3 |
 | A test was skipped. | `KSFT_SKIP`  | 4 |
 | An error occurred. | NA | NA |
 
-When `run_kselftest.sh` is used to run all the tests, `struct ksft_count` tracks the results and organize them into a conclusive metric.
+This metric is managed using `struct ksft_count`.
 ```c
 struct ksft_count {
   unsigned int ksft_pass;
@@ -113,44 +114,47 @@ struct ksft_count {
 ```
 > *I am not sure why it is called `ksft_xskip` and not `ksft_skip`.*
 
-`ksft_cnt` is the runtime variables, initialized on static storage.
+When `run_kselftest.sh` is used to run multiple tests at once, the shell script tracks the test results as a whole. If any sub-test in the whole test suite fails, the test is counted as a failure.
 
-`ksft_test_num()` returns the total tests.
+`ksft_cnt` is the runtime variable, initialized on static storage. The following utilities are used to operate on this structure.
+  1. `ksft_test_num()` returns the total tests.
+  2. `ksft_inc_{...}_cnt()` functions increment the corresponding field.
+  3. `ksft_get_{...}_cnt()` functions retrieves the current state of the a particular field.
 
-`ksft_inc_{pass, fail, xfail, xpass, xskip, error}_cnt()` functions increment the corresponding fields in `ksft_count`.
+The actual test framework `kselftest.h` is based on is called the [**Test Anything Protocol (or TAP)**](https://testanything.org/tap-version-13-specification.html). The kernel uses a modified version of the "TAP version 13" specification, called [**Kernel TAP v1 (KTAP v1)**](https://docs.kernel.org/dev-tools/ktap.html). `ksft_print_header()` prints the "TAP" specification used here.
 
-`ksft_get_{pass, fail, xfail, xpass, xskip, error}_cnt()` functions retrieves the corresponding fields in `ksft_count`.
+I recommend reading them. They are short-and-simple. Also, they are mostly the same, so you can read only KTAP and you'd be good.
+> *Some things might not make sense, so don't force them.*
 
-`ksft_print_header()` mentions a term called "TAP". It stands for ***Test Anything Protocol***. The Kselftest framework uses "TAP version 13", the specification for which is at [*testanything.org*](https://testanything.org/tap-version-13-specification.html). The kernel has extended it and calls it `KTAP, version 1`. It is defined [*here*](https://docs.kernel.org/dev-tools/ktap.html).
-
-I recommend reading them. They are almost the same, so you can read only KTAP and you'd be good. Internalize the format, as that's what visible when we use:
-> *Some things might not make sense, so don't force it. It's not a necessity.*
-
+Run this command in the root of the repository and press `[CTRL+C]` after a minute.
 ```bash
 make -C tools/testing/selftests/kvm run_tests
 ```
+> *We don't have to understand the output.*
 
-I know it's early, but I recommend you to run this command in the root of the source tree. No qemu, not anything. Just run it and let it print some output, then `[CTRL+C]` it. That's the exact output discussed in the specification.
+We can notice that the output is similar to what discussed in the specification.
 
-Now read the remaining header file. You will come across the functions that are responsible to generate this output. You don't have to understand them line-by-line, although they are very straightforward, except the ones that involves the var-arg functions, which are used by variadic functions. Don't worry about them.
+Now read the remaining header file. These functions and macros are what that are responsible to generate this output.
 
 ---
 
-Therefore, `kselftest.h` is about printing the details of a test binary execution in the TAP v13 (or KTAP v1) format.
+Therefore, `kselftest.h` organizes the results of a test binary execution in the KTAP v1 format.
 
-If we scroll back to the top, the description recommends `kselftest_harness.h` instead, as that's where the actual test framework exists, which includes `kselftest.h` for organizing the status of a test after its execution. However, it is not mandatory, and we will see the why soon.
-
-Let's dive into `kselftest_harness.h`.
+Now scroll back to the top. The comment recommends to use `kselftest_harness.h` instead. Why? Let's dive into `kselftest_harness.h` and find it out?
 
 ## kselftest_harness.h
 
-This header file implements the actual testing framework.
+As we have seen, `kselftest.h` is only about managing the results of a test. It doesn't define what a test is. This is what `kselftest_harness.h` does. It implements the actual testing framework.
 
-As mentioned already, it includes `kselftest.h`, and if we search for `ksft_`, we'd find a pretty decent number of occurrences, which further proves that it is used for organizing the status of a test after its execution.
+Looking at the `#includes`, we can notice `kselftest.h`. Apart from that, there are a bunch of other files as well, where `poll.h` and `sys/wait.h` are particularly interesting. As we will explore it, we will understand the why behind them.
 
-Apart from `kselftest.h`, there are a bunch of other files as well, where `poll.h` and `sys/wait.h` are particularly interesting. As we will advance into the file, we will get to know about them.
+Before we step into `kselftest_harness.h`, I have two notes for you.
+  1. It is macro heavy and uses stringification and token pasting operators (`#` and `##`) extensively. Staring at them for too long is not found to be helpful, at least in my observation. So if you start to feel hazy, it's better to take some rest.
+  2. Macros is probably the only way to do the kind of thing we are looking to do. If you already have experience with this kind of sorcery, you are in great position. However, if it is your first time (like me), some imagination is must to understand these macros. I can steer you in the intended direction, but in the end, you have to make sense of it yourself.
 
-`TH_*` stands for "test harness log".
+  > *It sounds scary, but it isn't.*
+
+---
 
 By default, logging is enabled, but we can disable it by setting `TH_LOG_ENABLED` to 0.
 
@@ -239,4 +243,3 @@ Test binary (1 .c file → 1 executable): When run_tests runs the suite, each bi
 Subtests / test cases (inside that binary):
   - In kselftest_harness.h, each TEST(name) or TEST_F(fix, name) is 1 subtest (one struct __test_metadata in a linked list, forked and run as its own case).
   - In kselftest.h-only tests, the author manually calls ksft_test_result_pass(...) for each subtest (10 / 10 tests passed).
-
