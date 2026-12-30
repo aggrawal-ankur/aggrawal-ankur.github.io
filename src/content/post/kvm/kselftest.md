@@ -144,15 +144,62 @@ Now scroll back to the top. The comment recommends to use `kselftest_harness.h` 
 
 ## kselftest_harness.h
 
-As we have seen, `kselftest.h` is only about managing the results of a test. It doesn't define what a test is. This is what `kselftest_harness.h` does. It implements the actual testing framework.
+As we have seen, `kselftest.h` is only about managing the results of a test. It doesn't define what a test is, as this is what `kselftest_harness.h` is about. It implements the actual testing framework.
 
-Looking at the `#includes`, we can notice `kselftest.h`. Apart from that, there are a bunch of other files as well, where `poll.h` and `sys/wait.h` are particularly interesting. As we will explore it, we will understand the why behind them.
+Looking at the `#includes`, we can notice `kselftest.h`, which is obvious. But there is `poll.h` and `sys/wait.h`, which is quite interesting. As we will explore this file, we will get to know their purpose.
 
 Before we step into `kselftest_harness.h`, I have two notes for you.
-  1. It is macro heavy and uses stringification and token pasting operators (`#` and `##`) extensively. Staring at them for too long is not found to be helpful, at least in my observation. So if you start to feel hazy, it's better to take some rest.
-  2. Macros is probably the only way to do the kind of thing we are looking to do. If you already have experience with this kind of sorcery, you are in great position. However, if it is your first time (like me), some imagination is must to understand these macros. I can steer you in the intended direction, but in the end, you have to make sense of it yourself.
+  1. It is macro heavy and uses stringification (`#`) and token pasting (`##`) operators extensively. Staring at them for too long is not found to be helpful in my observation. So take rest when you start to feel hazy.
+  2. Macros is probably the only way to do the kind of thing we are doing here (we will discuss it shortly). If you already have experience with this kind of sorcery, you are in great position. However, if it is your first time (like me), some imagination is **must** to understand these macros. I can only steer you in the intended direction, but in the end, you have to make sense of it yourself.
 
   > *It sounds scary, but it isn't.*
+
+Let's start with a question. Focus properly as it reveals the entire design of the kselftest framework.
+
+### So, what are we trying to do?
+
+Every programming class teaches functions as named blocks of code that can be reused by calling them with their name. A function is good to condense code which is used often.
+
+Functions are generally "called", which is why there is only one instance of the code they contain, despite 10s and 100s of calls made to the code. We jump on to the location where this code resides, execute it, and come back to the location it was called at.
+
+But what if we need a way to create named blocks of code such that calling them copy-pastes the code the "name" refers to, at the location where the "name" was used? That's what macros, specifically `#define`, are for, right?
+
+Function inlining also pastes the code at the call site, however, it is only a hint to the compiler. The compiler may refuse it. Moreover, inlining a function requires gluing it with the code at the call site. The code may undergo changes to fit in the call site, so it is non-deterministic.
+
+There is one more issue with function inlining that makes it unsuitable for this endeavour. I can't access the definitions inside the function at the call site after the function is called. Declarations inside a function are local to it, and inlining preserves that.
+
+Macro expansion, on the other hand, is 100% copy-pasting done by the preprocessor. It is always deterministic and allows the code that comes after it on the call site to use it. Take this, for example.
+```c
+#include <stdio.h>
+
+#define SOME_MACRO()  int a = 5;
+
+int main(void){
+  SOME_MACRO()
+  printf("a in SOME_MACRO() is %d\n", a);
+}
+```
+
+It runs without any warnings or errors.
+```bash
+$ gcc main.c -o main
+$ ./main
+
+a in SOME_MACRO() is 5
+```
+
+Macros is the only way to achieve this in C, which is why `kselftest_harness.h` is macros heavy.
+
+---
+
+A sub-test normally contains two types of code. First is boilerplate, i.e. code that is common to all the sub-tests, and the second is code that is specific to that sub-test only.
+
+We need a way to write sub-tests such that we primarily write the code specific to that sub-test only, while the boilerplate appears magically.
+
+So, that's what we need to do, and we use macros to do it. Let's see how.
+
+### The Terminology
+
 
 ---
 
@@ -160,10 +207,10 @@ By default, logging is enabled, but we can disable it by setting `TH_LOG_ENABLED
 
 `TH_LOG` is a variadic macro, used to write logs to `TH_LOG_STREAM`, i.e. `stderr`. If you understand variadics, good for you. If you don't understand them, don't worry, the sorcery is not related with them. It is basically:
 ```c
-#define TH_LOG(fmt, ...)    (      \
+#define TH_LOG(fmt, ...)    {      \
   if (TH_LOG_ENABLED)              \
     __TH_LOG(fmt, ##__VA_ARGS__);  \
-)
+}
 ```
 
 > *If you want to know why the header file uses the weird version, read this [GitHub Gist](https://gist.github.com/aggrawal-ankur/6a46bc0096bcdee7a4abad6c4c0576db).*
@@ -243,3 +290,5 @@ Test binary (1 .c file → 1 executable): When run_tests runs the suite, each bi
 Subtests / test cases (inside that binary):
   - In kselftest_harness.h, each TEST(name) or TEST_F(fix, name) is 1 subtest (one struct __test_metadata in a linked list, forked and run as its own case).
   - In kselftest.h-only tests, the author manually calls ksft_test_result_pass(...) for each subtest (10 / 10 tests passed).
+
+A subtest created with TEST() has no fixture. A subtest created with TEST_F() is attached to a fixture.
