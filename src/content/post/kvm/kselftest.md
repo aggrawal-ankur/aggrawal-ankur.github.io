@@ -246,9 +246,46 @@ We are already aware of plain sub-tests, so we will explore sub-tests created us
 
 A test has one or more sub-tests. The metadata of these sub-tests is managed using certain data structures and this information is used to run them and determine their result. Let's discuss them one-by-one.
 
-### Test Metadata
+### Running A Sub-Test
 
-`struct __test_metadata` consists metadata of a sub-test.
+Running plain sub-tests is simply about executing the test binary that calls the sub-test functions one-by-one. While the same sequence is applicable to `kselftest_harness.h` based sub-tests as well, it has one extra step.
+
+Every sub-test created using `kselftest_harness.h` is executed within a child process spawned by the test binary. The question is why!
+
+A test could be about virtually anything. The meaning of "expected behavior" depends on what we are testing. For example, the execution of a certain thing in the default environment should work normally, but in a certain different environment, a segfault must be observed.
+
+But a segfault normally terminates the process. If the sub-test was executed in the same process, a segfault would bring everything to zero. On the other hand, running it in a separate process would keep the crashes contained, and the parent process (the test binary) can easily determine the exit reason.
+
+Running sub-tests in a separate process has several other benefits as well. For example, a sub-test is about how a feature performs under different memory constraints. We can not cap how much memory a function can have, but creating a separate process to run that function only and putting the constraints on the process instead can do it.
+
+These are just two examples, and we can have multiple such examples, but I hope the point is clear.
+
+---
+
+You may notice that it is basically using "process-level isolation" used cleverly to achieve our objectives. But it is beneficial to plain sub-tests as well. Why they don't have it?
+
+As we will explore, we will see that plain sub-tests plus process-level isolation is what standalone tests in `kselftest_harness.h` are. Then why do we have plain sub-tests at all?
+
+I can not give an authoritative answer, obviously. But we can understand the three offerings as three levels.
+  1. The first level is very simple and deliberately trades complex setup costs. This is suitable for simple tests.
+  2. The second level adds a little bit to the setup to allow more sophisticated tests to be implemented and ran with little effort.
+  3. The third level adds more sophistication on top of the second level, allowing more complex tests to be implemented and ran with little effort.
+
+With each level, the setup complexity increases, so as the features. Choosing which level is suitable for "what we are intending to test" remains our decision.
+
+### Fixture-Based Setup
+
+A ***fixture*** is an environment that a sub-test is created with, if the implementor opts for a fixture-based sub-test. First we define the environment (fixture), then we create one or more sub-tests using that fixture.
+
+Optionally, we can define different configuration sets, called ***variants*** for a fixture. Each sub-test created with this fixture is ran once for each configuration set.
+
+---
+
+Let's see how these thoughts are implemented.
+
+### The Test Metadata Structure
+
+`struct __test_metadata` maintains the metadata about a sub-test.
 
 ```c
 struct __test_metadata {
@@ -259,7 +296,7 @@ struct __test_metadata {
     struct __fixture_variant_metadata*
   );
 
-  pid_t pid;
+  pid_t  pid;
   struct __fixture_metadata* fixture;
 
   void (*teardown_fn)(
@@ -281,25 +318,96 @@ struct __test_metadata {
   void* self;
   const void* variant;
 
-  struct __test_results *results;
+  struct __test_results  *results;
   struct __test_metadata *prev, *next;
 };
 ```
 
 Below is a description of each field.
 
+| Field  | Description |
+| -----  | ----------- |
+| `name` | The name of the sub-test. Used in logs and KTAP reporting. |
+| `fn`   | Wrapper function that invokes the actual entrypoint function for the sub-test. |
+| `pid`  | PID of the forked child process running the sub-test. |
+| `fixture` | Pointer to the fixture the sub-test is created with. |
+| `variant` | Pointer to the active fixture variant. |
+| `termsig`   | Expected termination signal. `-1` for normal exit (`0`). |
+| `exit_code` | Result status (`KSFT_PASS`, `KSFT_FAIL`, etc.). |
+| `timeout`   | How much time the test should be given for execution (default is 30s). |
+| `results`   | A shared buffer for the child process to communicate the result back to the parent process (test binary). |
+| `teardown_fn` | |
+| `no_teardown` | |
+| `prev`, `next` | A doubly-linked list to access other the previous/next sub-tests in this test. |
+| `trigger` | *More on this later.* |
+| `aborted` | *More on this later.* |
+| `self`    | *More on this later.* |
 
-### Fixture Data Structures
+> *If you are wondering how non-fixture based sub-tests fit here, I recommend you to sit with it for now.*
 
-1. struct __fixture_metadata
-2. struct __fixture_variant_metadata
-3. static struct __fixture_metadata *__fixture_list = &_fixture_global
+### The Fixture Variant Structure
 
-### How Tests Are Ran?
+It is represented by `struct __fixture_variant_metadata`.
+```c
+struct __fixture_variant_metadata {
+  const char* name;
+  const void* data;
 
-1. struct __test_results
-2. struct __test_xfail
+  struct __test_xfail *xfails;
+  struct __fixture_variant_metadata *prev, *next;
+};
+```
 
+Below is a description of each field.
+
+| Field  | Description |
+| -----  | ----------- |
+| `name` | Name of the variant. |
+| `data` | The input parameters. |
+| `prev`, `next` | The previous/next variants associated with the fixture. |
+| `xfails` | *More on this later.* |
+
+### The Fixture Metadata Structure
+
+It is represented by `struct __fixture_metadata`.
+```c
+struct __fixture_metadata {
+  const char* name;
+  struct __test_metadata* tests;
+
+  struct __fixture_variant_metadata* variant;
+  struct __fixture_metadata *prev, *next;
+} _fixture_global __attribute__((unused)) = {
+  .name = "global",
+  .prev = &_fixture_global,
+};
+```
+
+Below is a description of each field.
+
+| Field   | Description |
+| -----   | ----------- |
+| `name`  | Name of the fixture. |
+| `tests` | All the sub-tests created with this fixture. |
+| `variant` | The head of the linked list of variants associated with this fixture. |
+| `prev`, `next` | The previous/next fixtures defined in this test binary. |
+
+We can notice that it is simultaneously creating a global instance of it, called `_fixture_global`. This instance is what non-fixture based sub-tests point to.
+
+Why the `next` pointer is left `NULL`? So that when the list is traversed, the loop can naturally stop if no fixture is defined in the test binary.
+
+### The List Of Fixtures
+
+`__fixture_list` points to the head of the linked list of all the fixtures defined in this test binary, where the head is `_fixture_global`.
+
+```c
+static struct __fixture_metadata*  __fixture_list = &_fixture_global;
+```
+
+
+
+
+### How does non-fixture based sub-tests fit here?
 
 ---
 
