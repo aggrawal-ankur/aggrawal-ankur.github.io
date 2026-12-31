@@ -1,11 +1,16 @@
 ---
-title: "Understanding The KVM Selftests"
+title: "Understanding The KSelftest Framework In The Linux Kernel"
 publishDate: "2026-12-28"
 # updatedDate: "2026-M-D"
-description: "An in-depth account of the kvm-selftests framework. It is written during the `v7.4.0-rc7` to `v7.` mainline releases."
+description: "An in-depth account of the kvm-selftests framework."
 tags: [ linux ]
 draft: true
 ---
+
+# Notes For The Reader <!-- {collapsed} {no-read-time} -->
+
+1. Everything discussed here is based on `v7.X` release.
+2. The data structures and other code snippets are formatted to my liking, which includes an indent of 2 whitespaces, the asterisk is attached to the data type (instead of the variable name), and lengthy function headers/calls are broken into multiple lines for readability.
 
 # Premise
 
@@ -81,16 +86,34 @@ Below is a brief description of the relevant files.
 | ---- | ----------- |
 | `kselftest_install.sh` | By default, test binaries exist along side the source and other build files (.c and .o). This script installs the built binaries and the `run_kselftest.sh` script into a separate directory. |
 | `gen_kselftest_tar.sh` | It is used to create a tarball of the `run_kselftest.sh` script and the test binaries. Used by CI software. Not relevant here. |
-| `run_kselftest.sh`  | It runs all the test binaries relevant on the machine. It uses `runner.sh`. |
+| `run_kselftest.sh`  | It runs all the test binaries relevant applicable on the machine. It uses `runner.sh`. |
 
 
-Let's dive into `kselftest.h`.
+Before we dive into these header files, let's understand some terminology.
 
-***I recommend opening `kselftest.h` (and `kselftest_harness.h` later) and read this text alongside.***
+## Test and Related Terms
+
+A test is one executable binary that contains one or more **sub-tests**, the actual code that tests something.
+
+There are many such "test binaries", and when we run them together through a runner script, the collection is called a **test suite**.
+> *The test suite is dynamic. It may consist all the tests present in the kernel, tests particular to a subsystem, or the tests available to a particular architecture, etc.*
+
+But we can run a test binary individually as well, in which case, the definition of tests and sub-tests might feel a bit awkward. The test binary being the "test suite" and the sub-tests being the "tests" feels significantly better here.
+
+---
+
+However, we will use the first set of definitions here.
+  - **Test Suite** refers to all the tests ran by a runner script corresponding to a particular configuration.
+  - **Test** refers to a single executable that is ran either by a runner script, or manually.
+  - **Sub Test** refers to an actual piece of code that tests a particular functionality.
+
+---
+
+Let's dive into `kselftest.h`. I recommend you to open the header file and read it yourself. When you come across something unfamiliar, come back and read this text.
 
 ## kselftest.h
 
-A test is one executable binary that contains one or more sub-tests. The results of these sub-tests is categorized into one of the 6 categories.
+When a test binary is ran, the result of all the sub-tests is categorized into one of the 6 categories.
 
 | Result | Macro | Value |
 | ------ | ----- | ----- |
@@ -114,61 +137,65 @@ struct ksft_count {
 ```
 > *I am not sure why it is called `ksft_xskip` and not `ksft_skip`.*
 
-When `run_kselftest.sh` is used to run multiple tests at once, the shell script tracks the test results as a whole. If any sub-test in the whole test suite fails, the test is counted as a failure.
+When `run_kselftest.sh` is used to run multiple tests at once, the shell script tracks the test results as a whole. If a sub-test in a test fails, the test is counted as a failure.
 
 `ksft_cnt` is the runtime variable, initialized on static storage. The following utilities are used to operate on this structure.
   1. `ksft_test_num()` returns the total tests.
   2. `ksft_inc_{...}_cnt()` functions increment the corresponding field.
   3. `ksft_get_{...}_cnt()` functions retrieves the current state of the a particular field.
 
-The actual test framework `kselftest.h` is based on is called the [**Test Anything Protocol (or TAP)**](https://testanything.org/tap-version-13-specification.html). The kernel uses a modified version of the "TAP version 13" specification, called [**Kernel TAP v1 (KTAP v1)**](https://docs.kernel.org/dev-tools/ktap.html). `ksft_print_header()` prints the "TAP" specification used here.
+The actual test framework `kselftest.h` is based on the [**Test Anything Protocol (or TAP)**](https://testanything.org/tap-version-13-specification.html). The kernel uses a modified version of the "TAP version 13" specification, called [**Kernel TAP v1 (KTAP v1)**](https://docs.kernel.org/dev-tools/ktap.html).
+> *`ksft_print_header()` prints the "TAP" specification used here.*
 
-I recommend reading them. They are short-and-simple. Also, they are mostly the same, so you can read only KTAP and you'd be good.
+I recommend reading these documents. They are short-and-simple. Also, they are mostly the same, so you can read only KTAP and you'd be good.
 > *Some things might not make sense, so don't force them.*
+
+---
 
 Run this command in the root of the repository and press `[CTRL+C]` after a minute.
 ```bash
 make -C tools/testing/selftests/kvm run_tests
 ```
-> *We don't have to understand the output.*
 
-We can notice that the output is similar to what discussed in the specification.
-
-Now read the remaining header file. These functions and macros are what that are responsible to generate this output.
+We don't have to understand the output to notice that the output is similar to what discussed in the specification. The remaining header file implements these functions and macros responsible to generate this output.
 
 ---
 
-Therefore, `kselftest.h` organizes the results of a test binary execution in the KTAP v1 format.
+Therefore, `kselftest.h` reports the results of a test binary execution in the KTAP v1 format.
 
-Now scroll back to the top. The comment recommends to use `kselftest_harness.h` instead. Why? Let's dive into `kselftest_harness.h` and find it out?
+Now scroll back to the top. The comment recommends to use `kselftest_harness.h` instead. Why? Let's dive into `kselftest_harness.h` and find it out!
 
 ## kselftest_harness.h
 
-As we have seen, `kselftest.h` is only about managing the results of a test. It doesn't define what a test is, as this is what `kselftest_harness.h` is about. It implements the actual testing framework.
+As we have seen, `kselftest.h` is only about reporting the results of a test. It doesn't define what a test is, as this is what `kselftest_harness.h` is about. It implements the actual testing framework.
 
-Looking at the `#includes`, we can notice `kselftest.h`, which is obvious. But there is `poll.h` and `sys/wait.h`, which is quite interesting. As we will explore this file, we will get to know their purpose.
+Looking at the `#includes`, we can notice `kselftest.h`, which is obvious. But there is `poll.h` and `sys/wait.h`, which looks unusual. As we will explore, we will get to know their purpose.
 
 Before we step into `kselftest_harness.h`, I have two notes for you.
   1. It is macro heavy and uses stringification (`#`) and token pasting (`##`) operators extensively. Staring at them for too long is not found to be helpful in my observation. So take rest when you start to feel hazy.
   2. Macros is probably the only way to do the kind of thing we are doing here (we will discuss it shortly). If you already have experience with this kind of sorcery, you are in great position. However, if it is your first time (like me), some imagination is **must** to understand these macros. I can only steer you in the intended direction, but in the end, you have to make sense of it yourself.
 
-  > *It sounds scary, but it isn't.*
+It sounds scary, but it isn't. Let's start with the design of this test framework.
 
-Let's start with a question. Focus properly as it reveals the entire design of the kselftest framework.
+### The Design of a Test
 
-### So, what are we trying to do?
+We need a way to write sub-tests such that we primarily write the code specific to that sub-test, while the boilerplate appears magically. Also, the declarations in the boilerplate code must be available to the sub-test-specific code as well.
+
+The only way to achieve this sorcery in C is by using macros. Let's understand why.
+
+---
 
 Every programming class teaches functions as named blocks of code that can be reused by calling them with their name. A function is good to condense code which is used often.
 
-Functions are generally "called", which is why there is only one instance of the code they contain, despite 10s and 100s of calls made to the code. We jump on to the location where this code resides, execute it, and come back to the location it was called at.
+Functions are generally "called", which is why there is only one instance of the code they contain, despite 10s and 100s of calls made to them. We jump to the location where the associated code resides, execute it, and come back to the location it was called at.
 
-But what if we need a way to create named blocks of code such that calling them copy-pastes the code the "name" refers to, at the location where the "name" was used? That's what macros, specifically `#define`, are for, right?
+But what if we need a way to create named blocks of code such that calling them copy-pastes the code the "name" refers to, at the location where the "name" was used? That's what macros, specifically `#define`, are for.
 
-Function inlining also pastes the code at the call site, however, it is only a hint to the compiler. The compiler may refuse it. Moreover, inlining a function requires gluing it with the code at the call site. The code may undergo changes to fit in the call site, so it is non-deterministic.
+Function inlining also pastes the code at the call site, however, it is only a hint to the compiler. The compiler may refuse it. Even if the compiler did inlined the function, it is still unfavorable.
+  1. Inlining a function requires gluing it with the code at the call site. The code may undergo changes to fit in the call site, so it is non-deterministic.
+  2. Declarations inside a function are local to it, and inlining preserves that. We can't access the definitions inside the function at the call site after it is inlined (pasted) there.
 
-There is one more issue with function inlining that makes it unsuitable for this endeavour. I can't access the definitions inside the function at the call site after the function is called. Declarations inside a function are local to it, and inlining preserves that.
-
-Macro expansion, on the other hand, is 100% copy-pasting done by the preprocessor. It is always deterministic and allows the code that comes after it on the call site to use it. Take this, for example.
+Macro expansion is 100% copy-pasting. It is always deterministic and declarations inside the macro are accessible to the code that comes after it at the call site. Take this example.
 ```c
 #include <stdio.h>
 
@@ -188,17 +215,90 @@ $ ./main
 a in SOME_MACRO() is 5
 ```
 
-Macros is the only way to achieve this in C, which is why `kselftest_harness.h` is macros heavy.
+---
+
+That's what a test is about. That's what we need to do. That's why `kselftest_harness.h` is macros heavy.
+
+### Methods of Sub-test Creation
+
+The Kselftest framework provides two ways to create a sub-test. Depending upon the scope and complexity of "what we are intending to test", we choose one of them. In either case, KTAP remains the reporting format. These methods are:
+
+  1. Standalone sub-tests.
+  2. Fixture-based sub-tests.
+
+As we will explore them, we will notice that they involve boilerplate which is applicable only to a particular class of sub-tests. Other sub-tests might be simple enough to not have any relevance with them.
+
+Therefore, there is a third category of sub-test creation, where we don't use either of these methods. The sub-test code is primarily about "testing something", and only a tiny subset of it is macros. They are exactly what we have thought a test would look like, before starting this.
+> *While they don't use `kselftest_harness.h`, they still use KTAP as the reporting format.*
 
 ---
 
-A sub-test normally contains two types of code. First is boilerplate, i.e. code that is common to all the sub-tests, and the second is code that is specific to that sub-test only.
+So, we have three ways to create a sub-test.
+  1. Plain sub-test, no use of `kselftest_harness.h`, only KTAP reporting.
+  2. Sub-tests using `kselftest_harness.h`.
+     1. Standalone sub-tests.
+     2. Fixture-based sub-tests.
 
-We need a way to write sub-tests such that we primarily write the code specific to that sub-test only, while the boilerplate appears magically.
+We are already aware of plain sub-tests, so we will explore sub-tests created using `kselftest_harness.h`.
+> *Don't worry about fixtures. They are explored properly later.*
 
-So, that's what we need to do, and we use macros to do it. Let's see how.
+---
 
-### The Terminology
+A test has one or more sub-tests. The metadata of these sub-tests is managed using certain data structures and this information is used to run them and determine their result. Let's discuss them one-by-one.
+
+### Test Metadata
+
+`struct __test_metadata` consists metadata of a sub-test.
+
+```c
+struct __test_metadata {
+  const char *name;
+
+  void (*fn)(
+    struct __test_metadata*,
+    struct __fixture_variant_metadata*
+  );
+
+  pid_t pid;
+  struct __fixture_metadata* fixture;
+
+  void (*teardown_fn)(
+    bool in_parent,
+    struct __test_metadata* _metadata,
+    void *self,
+    const void *variant
+  );
+
+  int termsig;
+  int exit_code;
+
+  int trigger;
+  int timeout;
+
+  bool aborted;
+  bool *no_teardown;
+
+  void* self;
+  const void* variant;
+
+  struct __test_results *results;
+  struct __test_metadata *prev, *next;
+};
+```
+
+Below is a description of each field.
+
+
+### Fixture Data Structures
+
+1. struct __fixture_metadata
+2. struct __fixture_variant_metadata
+3. static struct __fixture_metadata *__fixture_list = &_fixture_global
+
+### How Tests Are Ran?
+
+1. struct __test_results
+2. struct __test_xfail
 
 
 ---
@@ -216,7 +316,6 @@ By default, logging is enabled, but we can disable it by setting `TH_LOG_ENABLED
 > *If you want to know why the header file uses the weird version, read this [GitHub Gist](https://gist.github.com/aggrawal-ankur/6a46bc0096bcdee7a4abad6c4c0576db).*
 
 `TH_LOG` calls `__TH_LOG`, which does the actual job. `__FILE__` and `__LINE__` are resolved by the C preprocessor to the filename and the exact line where the macro was invoked, respectively.
-
 
 ---
 
@@ -278,17 +377,5 @@ uname -a
 make kernelversion
 ```
 
-There are a number of ways to run these tests, or the kernel, in general, to test our changes. I have discussed them properly [here]().
-
-
----
-
-# Scratch Space
-
-Test binary (1 .c file → 1 executable): When run_tests runs the suite, each binary (e.g., sync_regs_test) is 1 top-level test (ok 105 selftests: kvm: sync_regs_test).
-
-Subtests / test cases (inside that binary):
-  - In kselftest_harness.h, each TEST(name) or TEST_F(fix, name) is 1 subtest (one struct __test_metadata in a linked list, forked and run as its own case).
-  - In kselftest.h-only tests, the author manually calls ksft_test_result_pass(...) for each subtest (10 / 10 tests passed).
-
-A subtest created with TEST() has no fixture. A subtest created with TEST_F() is attached to a fixture.
+There are a number of ways to run these tests, or the kernel, in general, to test our changes. I have discussed them properly [here](). *
+> building the kernel.
