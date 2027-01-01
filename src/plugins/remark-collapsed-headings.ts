@@ -1,10 +1,13 @@
 const COLLAPSED_RE = /\s*\{collapsed\}\s*$/i;
 const COMMENT_RE = /^\s*<!--([\s\S]*?)-->\s*$/;
 const COMMENT_COLLAPSED_RE = /(?:^|\s)\{?collapsed\}?(?=\s|$)/i;
+const CODE_COLLAPSED_RE = /(?:^|\s)(?:\{collapsed\}|collapsed)(?=\s|$)/i;
 
 interface MdastNode {
   type: string;
   depth?: number;
+  lang?: string | null;
+  meta?: string | null;
   value?: string;
   children?: MdastNode[];
   data?: {
@@ -44,7 +47,30 @@ function visitHeadings(node: MdastNode) {
     }
   }
   if (node.children) {
-    for (const child of node.children) {
+    for (let i = 0; i < node.children.length; i++) {
+      const child = node.children[i]!;
+      if (child.type === "code") {
+        let isCollapsedCode = false;
+        if (typeof child.lang === "string" && CODE_COLLAPSED_RE.test(child.lang)) {
+          child.lang = null;
+          isCollapsedCode = true;
+        }
+        if (typeof child.meta === "string" && CODE_COLLAPSED_RE.test(child.meta)) {
+          child.meta = child.meta.replace(CODE_COLLAPSED_RE, "").trim() || null;
+          isCollapsedCode = true;
+        }
+        if (isCollapsedCode) {
+          node.children.splice(
+            i,
+            1,
+            { type: "html", value: '<details class="code-collapse"><summary>Show</summary>' },
+            child,
+            { type: "html", value: "</details>" }
+          );
+          i += 2;
+          continue;
+        }
+      }
       visitHeadings(child);
     }
   }

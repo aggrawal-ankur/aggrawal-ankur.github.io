@@ -997,6 +997,45 @@ ol li::marker {
   box-sizing: border-box;
 }
 
+details.code-collapse {
+  margin: 24px 0;
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+  background: var(--paper);
+}
+
+details.code-collapse > summary {
+  cursor: pointer;
+  padding: 10px 14px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: hsl(var(--theme-text-muted));
+  list-style: none;
+  user-select: none;
+  transition: color 0.18s ease;
+}
+
+details.code-collapse > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.code-collapse > summary::before {
+  content: "▸ ";
+  color: hsl(var(--theme-accent));
+}
+
+details.code-collapse[open] > summary::before {
+  content: "▾ ";
+}
+
+details.code-collapse > summary:hover {
+  color: hsl(var(--theme-accent));
+}
+
+details.code-collapse .expressive-code {
+  margin: 0;
+}
+
 .expressive-code figure,
 .expressive-code .frame {
   width: 100%;
