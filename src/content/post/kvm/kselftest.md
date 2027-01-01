@@ -173,9 +173,12 @@ Looking at the `#includes`, we can notice `kselftest.h`, which is obvious. But t
 
 Before we step into `kselftest_harness.h`, I have two notes for you.
   1. It is macro heavy and uses stringification (`#`) and token pasting (`##`) operators extensively. Staring at them for too long is not found to be helpful in my observation. So take rest when you start to feel hazy.
+
+     > *Don't worry if you don't understand these operators. We will explore them later.*
+
   2. Macros is probably the only way to do the kind of thing we are doing here (we will discuss it shortly). If you already have experience with this kind of sorcery, you are in great position. However, if it is your first time (like me), some imagination is **must** to understand these macros. I can only steer you in the intended direction, but in the end, you have to make sense of it yourself.
 
-It sounds scary, but it isn't. Let's start with the design of this test framework.
+     > *It sounds scary, but it isn't.*
 
 ### The Design of a Test
 
@@ -396,18 +399,277 @@ We can notice that it is simultaneously creating a global instance of it, called
 
 Why the `next` pointer is left `NULL`? So that when the list is traversed, the loop can naturally stop if no fixture is defined in the test binary.
 
-### The List Of Fixtures
+### The Linked Lists
 
-`__fixture_list` points to the head of the linked list of all the fixtures defined in this test binary, where the head is `_fixture_global`.
+Every fixture defined by this test is a part of a linked list. This linked list is maintained by the `next/prev` pointers in `struct __fixture_metadata`.
+
+All sub-tests in a test are a part of a fixture. The sub-tests not implemented with the fixture machinery are part of the default fixture, called `_fixture_global`.
+
+`__fixture_list` points to the head of the linked list of fixtures defined in this test binary. The head is initialized to `_fixture_global`.
 
 ```c
 static struct __fixture_metadata*  __fixture_list = &_fixture_global;
 ```
 
+When a test binary is ran, this linked list of fixtures is traversed starting from `_fixture_global`. In a fixture, the `tests` pointer points to the head of the linked list of all the tests created with it. One-by-one a test is obtained and executed.
+> *It was only meant to explain the importance of these linked lists. We'll explore them in detail later.*
+
+---
+
+Please look at this [GitHub Gist](https://gist.github.com/aggrawal-ankur/78b8857f68cc723a57dfc572059db2db) to understand the stringification (`#`) and token-pasting (`##`) operators, if you don't already.
+
+Let's explore what a standalone (no fixture) sub-test looks like.
+
+### Creating a Standalone Sub-test
+
+We can use either `TEST()` or `TEST_SIGNAL()` macros to create a standalone sub-test. Both of them call `__TEST_IMPL()` under the hood.
+
+As every sub-test is executed in a child process, the sub-test writer is allowed to decide the termination signal they expect the sub-test to normally exit with. But it is optional.
+
+`TEST()` is used when the sub-test is supposed to exit normally, i.e. 0. Otherwise, we use `TEST_SIGNAL()` to pass the expected termination signal.
+> *Internally, -1 is passed as the termination signal in `TEST()`, which means normal exit.*
+
+```c
+#define TEST(test_name)                   __TEST_IMPL(test_name, -1)
+#define TEST_SIGNAL(test_name, signal)    __TEST_IMPL(test_name, signal)
+```
+
+Have a look at the definition of `__TEST_IMPL`.
+```c {collapsed} {no-read-time}
+#define __TEST_IMPL(test_name, _signal) \
+	static void test_name(struct __test_metadata *_metadata); \
+	static void wrapper_##test_name( \
+		struct __test_metadata *_metadata, \
+		struct __fixture_variant_metadata __attribute__((unused)) *variant) \
+	{ \
+		test_name(_metadata); \
+	} \
+	static struct __test_metadata _##test_name##_object = \
+		{ .name = #test_name, \
+		  .fn = &wrapper_##test_name, \
+		  .fixture = &_fixture_global, \
+		  .termsig = _signal, \
+		  .timeout = TEST_TIMEOUT_DEFAULT, }; \
+	static void __attribute__((constructor(KSELFTEST_PRIO_TEST))) _register_##test_name(void) \
+	{ \
+		__register_test(&_##test_name##_object); \
+	} \
+	static void test_name( \
+		struct __test_metadata __attribute__((unused)) *_metadata)
+```
+
+Honestly, it looks terrifying. However, if we do the preprocessing by hand, it would look like this:
+```c
+static void my_test(struct __test_metadata*  _metadata);
+
+static void wrapper_my_test(
+  struct __test_metadata*  _metadata,
+  struct __fixture_variant_metadata __attribute__((unused))*  variant
+){
+  my_test(_metadata);
+}
+
+static struct __test_metadata _my_test_object = {
+  .name    = "my_test",
+  .fn      = &wrapper_my_test,
+  .fixture = &_fixture_global,
+  .termsig = _signal,
+  .timeout = TEST_TIMEOUT_DEFAULT,
+};
+
+static void
+__attribute__((constructor(KSELFTEST_PRIO_TEST)))
+_register_my_test(void)
+{
+  __register_test(&_my_test_object);
+}
+
+static void my_test(
+  struct __test_metadata __attribute__((unused)) *_metadata
+)
+```
+
+This is substantially clean and inviting enough to look at. Let's read it.
+
+  - First is a forward declaration of a function whose name is passed as an input to the macro.
+  - Second, we define a wrapper function that calls the test function declared above. It expects two arguments, which are sub-test and fixture metadata.
+  - Third, we define a `__test_metadata` object for this sub-test. Because it is a standalone sub-test, the fixture is `_fixture_global`.
+  - Fourth, we define another wrapper function. It is very crucial.
+    - `constructor` is a compiler builtin that is used to put a function in the `.init_array` of the ELF metadata.
+    - If you don't understand ELF, it's OK. In simple words, the `.init_array` section holds pointers to functions that must be called before the control is transferred to `main()`.
+    - Executing this wrapper calls `__register_test()` that puts the `__test_metadata` object for this sub-test in the sub-tests linked list of the `_fixture_global` fixture.
+    - Because every sub-test is registered before `main()` is executed, `main()` can focus completely on running the sub-tests.
+  - Last, we define the same function header that was declared on the first line. But notice, there is no semi-colon or function body, as the body is provided by the sub-test implementor.
+    - This body would contain all the test contents, including the helpers implemented by `kselftest_harness.h`, like `ASSERT_EQ`.
+    - These macros rely on `__test_metadata` and `__fixture_metadata`, which is why the wrapper function exist. It's a way we provide these macros the access to these structures.
+
+---
+
+That's the boilerplate that a standalone test requires, that is automated using the `__TEST_IMPL` macro. It's simple, and clever, right?
+
+Before we look at a fixture-based test, we have to understand the macros that implement the lifecycle of a fixture.
+
+### Fixture Lifecycle
+
+| Macro | Purpose | Expectation |
+| ----- | ------- | ----------- |
+| `FIXTURE` | Creates a fixture. | A curly-braces block for the implementor-specific declarations in the fixture. |
+| `FIXTURE_VARIANT` | Creates a fixture variant structure. | A curly-braces block as the layout of this structure. |
+| `FIXTURE_DATA` | Creates a fixture data structure. | A curly-braces block as the layout of this structure. |
+| `FIXTURE_SETUP` | Defines the header for the function that setups up a fixture. | A curly-braces block as the function body. |
+| `FIXTURE_TEARDOWN` | Defines the header for the function that cleans up a fixture. | A curly-braces block as the function body. |
+| `FIXTURE_VARIANT_ADD` | Creates a new config set for a particular fixture variant. | A curly-braces block as the config. |
+| `FIXTURE_TEARDOWN_PARENT` |
+
+> *Not sure about these definitions.*
+
+Let's check them out.
+> *Warning: Terrifying looking stuff ahead.*
+
+```c {collapsed} {no-read-time}
+#define FIXTURE_VARIANT(fixture_name) struct _fixture_variant_##fixture_name
+
+#define FIXTURE_DATA(datatype_name) struct _test_data_##datatype_name
+
+#define FIXTURE(fixture_name)                                          \
+  FIXTURE_VARIANT(fixture_name);                                       \
+  static struct __fixture_metadata _##fixture_name##_fixture_object =  \
+    { .name =  #fixture_name, };                                       \
+  static void                                                          \
+  __attribute__((constructor(KSELFTEST_PRIO_TEST)))                    \
+  _register_##fixture_name##_data(void)                                \
+  {                                                                    \
+    __register_fixture(&_##fixture_name##_fixture_object);             \
+  }                                                                    \
+  FIXTURE_DATA(fixture_name)
+
+#define FIXTURE_SETUP(fixture_name)                             \
+  static void fixture_name##_setup(                             \
+    struct __test_metadata __attribute__((unused)) *_metadata,  \
+    FIXTURE_DATA(fixture_name) __attribute__((unused)) *self,   \
+    const FIXTURE_VARIANT(fixture_name)                         \
+      __attribute__((unused)) *variant                          \
+  )
+
+#define FIXTURE_TEARDOWN(fixture_name)                 \
+  static const bool fixture_name##_teardown_parent;    \
+  __FIXTURE_TEARDOWN(fixture_name)
+
+#define FIXTURE_TEARDOWN_PARENT(fixture_name)                 \
+  static const bool fixture_name##_teardown_parent = true;    \
+  __FIXTURE_TEARDOWN(fixture_name)
+
+#define __FIXTURE_TEARDOWN(fixture_name)                        \
+  static void fixture_name##_teardown(                          \
+    struct __test_metadata __attribute__((unused)) *_metadata,  \
+    FIXTURE_DATA(fixture_name) __attribute__((unused)) *self,   \
+    const FIXTURE_VARIANT(fixture_name)                         \
+      __attribute__((unused)) *variant                          \
+  )
+
+#define FIXTURE_VARIANT_ADD(fixture_name, variant_name)            \
+  extern const FIXTURE_VARIANT(fixture_name)                       \
+    _##fixture_name##_##variant_name##_variant;                    \
+  static struct __fixture_variant_metadata                         \
+    _##fixture_name##_##variant_name##_object =                    \
+    { .name = #variant_name,                                       \
+      .data = &_##fixture_name##_##variant_name##_variant};        \
+  static void __attribute__((constructor(KSELFTEST_PRIO_TEST)))    \
+    _register_##fixture_name##_##variant_name(void)                \
+  {                                                                \
+    __register_fixture_variant(&_##fixture_name##_fixture_object,  \
+      &_##fixture_name##_##variant_name##_object);	               \
+  }                                                                \
+  const FIXTURE_VARIANT(fixture_name)                              \
+    _##fixture_name##_##variant_name##_variant =
+
+```
+
+Let's preprocess them.
+```c
+// Assumptions
+fixture_name = "fixtureName"
+variant_name = "variantName"
+
+#define FIXTURE_DATA(datatype_name)   struct _test_data_fixtureName
+#define FIXTURE_VARIANT(fixture_name) struct _fixture_variant_fixtureName
+
+
+#define FIXTURE(fixture_name)                                     \
+  struct _fixture_variant_fixtureName;                            \
+                                                                  \
+  static struct __fixture_metadata _fixtureName_fixture_object =  \
+    { .name =  "fixture_name", };                                 \
+                                                                  \
+  static void                                                     \
+  __attribute__((constructor(KSELFTEST_PRIO_TEST)))               \
+  _register_fixtureName_data(void)                                \
+  {                                                               \
+    __register_fixture(&_fixtureName_fixture_object);             \
+  }                                                               \
+                                                                  \
+  struct _test_data_fixtureName                                   \
+
+
+#define FIXTURE_SETUP(fixture_name)                               \
+  static void fixtureName_setup(                                  \
+    struct __test_metadata                      /* ARG1 */        \
+      __attribute__((unused))*  _metadata,                        \
+                                                                  \
+    struct _test_data_fixtureName               /* ARG2 */        \
+      __attribute__((unused))*  self,                             \
+                                                                  \
+    const struct _fixture_variant_fixtureName   /* ARG3 */        \
+      __attribute__((unused))*  variant)
+
+
+#define FIXTURE_TEARDOWN(fixture_name)           \
+  static const bool fixtureName_teardown_parent; \
+  __FIXTURE_TEARDOWN(fixture_name)
+
+#define FIXTURE_TEARDOWN_PARENT(fixture_name)           \
+  static const bool fixtureName_teardown_parent = true; \
+  __FIXTURE_TEARDOWN(fixture_name)
+
+
+#define __FIXTURE_TEARDOWN(fixture_name)                       \
+	static void fixtureName_teardown(                            \
+		struct __test_metadata                      /* ARG1 */     \
+      __attribute__((unused))*  _metadata,                     \
+                                                               \
+		struct _test_data_fixtureName               /* ARG2 */     \
+      __attribute__((unused))*  self,                          \
+                                                               \
+		const struct _fixture_variant_fixtureName   /* ARG3 */     \
+			__attribute__((unused))*  variant
+  )
+
+
+#define FIXTURE_VARIANT_ADD(fixture_name, variant_name)           \
+	extern const struct _fixture_variant_fixtureName                \
+		_fixtureName_variantName_variant;                             \
+                                                                  \
+	static struct __fixture_variant_metadata                        \
+		_fixtureName_variantName_object =                             \
+		{                                                             \
+      .name = "variant_name",                                     \
+		  .data = &_fixtureName_variantName_variant                   \
+    };                                                            \
+                                                                  \
+	static void __attribute__((constructor(KSELFTEST_PRIO_TEST)))   \
+		_register_fixtureName_variantName(void)                       \
+	{                                                               \
+		__register_fixture_variant(&_fixtureName_fixture_object,      \
+			&_fixtureName_variantName_object);                          \
+	}                                                               \
+                                                                  \
+	const struct _fixture_variant_fixtureName                       \
+		_fixtureName_variantName_variant;                             \
+```
 
 
 
-### How does non-fixture based sub-tests fit here?
+### How non-fixture based sub-tests fit here?
 
 ---
 
