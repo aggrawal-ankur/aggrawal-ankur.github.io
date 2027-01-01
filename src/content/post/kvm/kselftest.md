@@ -497,7 +497,7 @@ This is substantially clean and inviting enough to look at. Let's read it.
   - Fourth, we define another wrapper function. It is very crucial.
     - `constructor` is a compiler builtin that is used to put a function in the `.init_array` of the ELF metadata.
     - If you don't understand ELF, it's OK. In simple words, the `.init_array` section holds pointers to functions that must be called before the control is transferred to `main()`.
-    - Executing this wrapper calls `__register_test()` that puts the `__test_metadata` object for this sub-test in the sub-tests linked list of the `_fixture_global` fixture.
+    - Executing this wrapper calls `__register_test()` that puts the `__test_metadata` object for this sub-test in the sub-tests linked list of the `_fixture_global` fixture, using the `LIST_APPEND` macro.
     - Because every sub-test is registered before `main()` is executed, `main()` can focus completely on running the sub-tests.
   - Last, we define the same function header that was declared on the first line. But notice, there is no semi-colon or function body, as the body is provided by the sub-test implementor.
     - This body would contain all the test contents, including the helpers implemented by `kselftest_harness.h`, like `ASSERT_EQ`.
@@ -505,7 +505,7 @@ This is substantially clean and inviting enough to look at. Let's read it.
 
 ---
 
-That's the boilerplate that a standalone test requires, that is automated using the `__TEST_IMPL` macro. It's simple, and clever, right?
+That's the boilerplate that a standalone test requires, that is automated using the `__TEST_IMPL` macro. It's simple, and clever, right? Make sure you understand it as it is the exact same pattern used by fixtures.
 
 Before we look at a fixture-based test, we have to understand the macros that implement the lifecycle of a fixture.
 
@@ -599,7 +599,7 @@ variant_name = "variantName"
   struct _fixture_variant_fixtureName;                            \
                                                                   \
   static struct __fixture_metadata _fixtureName_fixture_object =  \
-    { .name =  "fixture_name", };                                 \
+    { .name =  "fixtureName", };                                  \
                                                                   \
   static void                                                     \
   __attribute__((constructor(KSELFTEST_PRIO_TEST)))               \
@@ -652,7 +652,7 @@ variant_name = "variantName"
 	static struct __fixture_variant_metadata                        \
 		_fixtureName_variantName_object =                             \
 		{                                                             \
-      .name = "variant_name",                                     \
+      .name = "variantName",                                      \
 		  .data = &_fixtureName_variantName_variant                   \
     };                                                            \
                                                                   \
@@ -664,12 +664,312 @@ variant_name = "variantName"
 	}                                                               \
                                                                   \
 	const struct _fixture_variant_fixtureName                       \
-		_fixtureName_variantName_variant;                             \
+		_fixtureName_variantName_variant =
 ```
 
+Let's tackle the simple ones first.
+  1. `FIXTURE_SETUP` and `FIXTURE_TEARDOWN` are just function headers with three parameters, that too the same. The body is provided by the sub-test implementor.
+  2. `fixtureName_teardown_parent` in `FIXTURE_TEARDOWN` indicates whether this function should run in the parent process (test binary) or the child process (sub-test). Because it goes on static storage, it is already 0, i.e. NULL, so remains unset in `FIXTURE_TEARDOWN`, while `FIXTURE_TEARDOWN_PARENT` sets it.
+  3. `FIXTURE_DATA` and `FIXTURE_VARIANT` are just struct names whose layout is provided by the sub-test implementor.
 
+---
 
-### How non-fixture based sub-tests fit here?
+Let's see what it means to create a fixture.
+  - The first line looks like a forward declaration to a structure whose layout is not known yet.
+  - Next we define a `__fixture_metadata` object for this fixture.
+  - Next we define a wrapper function that calls `__register_fixture` that puts this fixture in the linked list of fixtures before the `main()`.
+  - Last we define a struct type whose layout is expected from the caller.
+
+---
+
+Let's see what it means to add a fixture variant.
+> *If you have understood the expansions so far, I don't think you'd face any difficulty, but don't worry even if you feel strange.*
+  - The first line is an extern declaration of a type that `FIXTURE` has defined the name of, but no layout.
+  - Next we define a `__fixture_variant_metadata` object for this fixture variant.
+  - A wrapper function that calls `__register_fixture_variant()` is defined that runs before the `main()` to put this fixture variant in the linked list of fixture variants for this fixture.
+  - The last instruction looks familiar, right? Just add `extern` to it, and it would be the same as the first line. This is what the first line is referring to. We are creating a config of a particular variant type whose definition is provided by the sub-test implementor.
+
+---
+
+We can notice that `struct _fixture_variant_fixtureName` remains as a forward declaration. No layout is ever provided to it. How does the build even works, as `FIXTURE_SETUP` and `FIXTURE_TEARDOWN` need it?
+  - The forward declaration in `FIXTURE` exist solely for setup. It's layout is provided by `FIXTURE_VARIANT` itself, and it must be called manually by the sub-test implementor.
+  - Since the setup/teardown functions are written by the sub-test implementor itself, it will never use something that doesn't exist.
+  - If a fixture variant is created, the layout would be provided, and `FIXTURE_VARIANT_ADD`, the macro that actually uses this variant layout to define a configuration, will be called after that.
+  - As far as the setup/teardown functions are concerned, we can simply pass `NULL` and we will be good.
+
+---
+
+So, we did some sorcery, but it is still not understood. That's because we have to tie everything into a thread, and to do that, we have to observe properly.
+  - The body provided by the `FIXTURE` invocation is the layout of `struct _test_data_fixtureName`, which consists of fields that are used by every sub-test created with that fixture. They are different from `__fixture_metadata` as they are about the fixture itself, while these fields are defined by sub-test writer.
+  - `FIXTURE_SETUP` provides the body of the setup function. The sub-test writer is allowed to setup the fixture (environment) in whichever way it suits them. Same is with `FIXTURE_TEARDOWN`.
+
+---
+
+Now ask yourself, "what exactly is complicated here"?
+  - We have standard boilerplate that every sub-test writes.
+  - We standardized the names in the boilerplate.
+  - Then we put the boilerplate in macros.
+  - We use these macros to make the boilerplate appear out of thin air.
+  - Our entire focus goes on writing the actual sub-test, how the testing would start, what must be observable, how it should end, and how do we clean up the resources.
+
+It is complicated because we are seeing it for the first time. That's it.
+
+---
+
+It's time to see how a fixture-based sub-test is created.
+
+### Creating a Fixture-based Sub-test
+
+This is done using the `__TEST_F_IMPL` macro. We have three frontends to it.
+```c
+#define TEST_F(fixture_name, test_name) \
+  __TEST_F_IMPL(fixture_name, test_name, -1, TEST_TIMEOUT_DEFAULT)
+
+#define TEST_F_TIMEOUT(fixture_name, test_name, timeout) \
+  __TEST_F_IMPL(fixture_name, test_name, -1, timeout)
+
+#define TEST_F_SIGNAL(fixture_name, test_name, signal) \
+  __TEST_F_IMPL(fixture_name, test_name, signal, TEST_TIMEOUT_DEFAULT)
+```
+
+*"Warning": `__TEST_F_IMPL()` is a crazy macro until we preprocess it. So, if it makes you anxious, don't worry at all. This is the last one.*
+
+```c {collapsed} {no-read-time}
+#define __TEST_F_IMPL(fixture_name, test_name, signal, tmout) \
+	static void fixture_name##_##test_name( \
+		struct __test_metadata *_metadata, \
+		FIXTURE_DATA(fixture_name) *self, \
+		const FIXTURE_VARIANT(fixture_name) *variant); \
+	static void wrapper_##fixture_name##_##test_name( \
+		struct __test_metadata *_metadata, \
+		struct __fixture_variant_metadata *variant) \
+	{ \
+		/* fixture data is alloced, setup, and torn down per call. */ \
+		FIXTURE_DATA(fixture_name) self_private, *self = NULL; \
+		pid_t child = 1; \
+		int status = 0; \
+		/* Makes sure there is only one teardown, even when child forks again. */ \
+		_metadata->no_teardown = mmap(NULL, sizeof(*_metadata->no_teardown), \
+			PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); \
+		*_metadata->no_teardown = true; \
+		if (sizeof(*self) > 0) { \
+			if (fixture_name##_teardown_parent) { \
+				self = mmap(NULL, sizeof(*self), PROT_READ | PROT_WRITE, \
+					MAP_SHARED | MAP_ANONYMOUS, -1, 0); \
+			} else { \
+				__kselftest_memset_safe(&self_private, 0, sizeof(self_private)); \
+				self = &self_private; \
+			} \
+		} \
+		_metadata->variant = variant->data; \
+		_metadata->self = self; \
+		/* _metadata and potentially self are shared with all forks. */ \
+		child = fork(); \
+		if (child == 0) { \
+			fixture_name##_setup(_metadata, self, variant->data); \
+			/* Let setup failure terminate early. */ \
+			if (_metadata->exit_code) \
+				_exit(0); \
+			*_metadata->no_teardown = false; \
+			fixture_name##_##test_name(_metadata, self, variant->data); \
+			_metadata->teardown_fn(false, _metadata, self, variant->data); \
+			_exit(0); \
+		} else if (child < 0 || child != waitpid(child, &status, 0)) { \
+			ksft_print_msg("ERROR SPAWNING TEST GRANDCHILD\n"); \
+			_metadata->exit_code = KSFT_FAIL; \
+		} \
+		_metadata->teardown_fn(true, _metadata, self, variant->data); \
+		munmap(_metadata->no_teardown, sizeof(*_metadata->no_teardown)); \
+		_metadata->no_teardown = NULL; \
+		if (self && fixture_name##_teardown_parent) \
+			munmap(self, sizeof(*self)); \
+		if (WIFEXITED(status)) { \
+			if (WEXITSTATUS(status)) \
+				_metadata->exit_code = WEXITSTATUS(status); \
+		} else if (WIFSIGNALED(status)) { \
+			/* Forward signal to __wait_for_test(). */ \
+			kill(getpid(), WTERMSIG(status)); \
+		} \
+	} \
+	static void wrapper_##fixture_name##_##test_name##_teardown( \
+		bool in_parent, struct __test_metadata *_metadata, \
+		void *self, const void *variant) \
+	{ \
+		if (fixture_name##_teardown_parent == in_parent && \
+				!__atomic_test_and_set(_metadata->no_teardown, __ATOMIC_RELAXED)) \
+			fixture_name##_teardown(_metadata, self, variant); \
+	} \
+	static struct __test_metadata *_##fixture_name##_##test_name##_object __maybe_unused; \
+	static void __attribute__((constructor(KSELFTEST_PRIO_TEST))) \
+			_register_##fixture_name##_##test_name(void) \
+	{ \
+		struct __test_metadata *object = mmap(NULL, sizeof(*object), \
+			PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0); \
+		object->name = #test_name; \
+		object->fn = &wrapper_##fixture_name##_##test_name; \
+		object->fixture = &_##fixture_name##_fixture_object; \
+		object->teardown_fn = &wrapper_##fixture_name##_##test_name##_teardown; \
+		object->termsig = signal; \
+		object->timeout = tmout; \
+		_##fixture_name##_##test_name##_object = object; \
+		__register_test(object); \
+	} \
+	static void fixture_name##_##test_name( \
+		struct __test_metadata __attribute__((unused)) *_metadata, \
+		FIXTURE_DATA(fixture_name) __attribute__((unused)) *self, \
+		const FIXTURE_VARIANT(fixture_name) \
+			__attribute__((unused)) *variant)
+```
+
+Let's preprocess it.
+
+```c
+// Assumptions
+fixture_name = "fixtureName"
+test_name    = "testName"
+
+#define __TEST_F_IMPL(fixture_name, test_name, signal, tmout)           \
+                                                                        \
+	static void fixtureName_testName(                                     \
+		struct __test_metadata*  _metadata,                                 \
+		struct _test_data_fixtureName*  self,                               \
+		const struct _fixture_variant_fixtureName* variant                  \
+  );                                                                    \
+                                                                        \
+	static void wrapper_fixtureName_testName(                             \
+		struct __test_metadata* _metadata,                                  \
+		struct __fixture_variant_metadata* variant                          \
+  ){                                                                    \
+		/* fixture data is alloced, setup, and torn down per call. */       \
+		struct _test_data_fixtureName self_private, *self = NULL;           \
+                                                                        \
+		pid_t child  = 1;                                                   \
+		int   status = 0;                                                   \
+                                                                        \
+		/* Makes sure there is only one teardown,
+       even when the child forks again. */                              \
+		_metadata->no_teardown = mmap(                                      \
+      NULL, sizeof(*_metadata->no_teardown),                            \
+    	PROT_READ  | PROT_WRITE,                                          \
+      MAP_SHARED | MAP_ANONYMOUS,                                       \
+      -1, 0                                                             \
+    );                                                                  \
+		*_metadata->no_teardown = true;                                     \
+                                                                        \
+		if (sizeof(*self) > 0) {                                            \
+			if (fixtureName_teardown_parent) {                                \
+				self = mmap(                                                    \
+          NULL, sizeof(*self),                                          \
+          PROT_READ  | PROT_WRITE,                                      \
+					MAP_SHARED | MAP_ANONYMOUS, -1, 0                             \
+        );                                                              \
+			}                                                                 \
+      else {                                                            \
+				__kselftest_memset_safe(                                        \
+          &self_private, 0,                                             \
+          sizeof(self_private)                                          \
+        );                                                              \
+				self = &self_private;                                           \
+			}                                                                 \
+		}                                                                   \
+                                                                        \
+		_metadata->variant = variant->data;                                 \
+		_metadata->self    = self;                                          \
+                                                                        \
+		/* _metadata and potentially self are shared with all forks. */     \
+		child = fork();                                                     \
+		if (child == 0) {                                                   \
+			fixtureName_setup(_metadata, self, variant->data);                \
+                                                                        \
+			/* Let setup failure terminate early. */                          \
+			if (_metadata->exit_code)                                         \
+				_exit(0);                                                       \
+                                                                        \
+			*_metadata->no_teardown = false;                                  \
+			fixtureName_testName(_metadata, self, variant->data);             \
+			_metadata->teardown_fn(false, _metadata, self, variant->data);    \
+			_exit(0);                                                         \
+		}                                                                   \
+                                                                        \
+    else if (child < 0 || child != waitpid(child, &status, 0)) {        \
+			ksft_print_msg("ERROR SPAWNING TEST GRANDCHILD\n");               \
+			_metadata->exit_code = KSFT_FAIL;                                 \
+		}                                                                   \
+                                                                        \
+		_metadata->teardown_fn(true, _metadata, self, variant->data);       \
+		munmap(_metadata->no_teardown, sizeof(*_metadata->no_teardown));    \
+		_metadata->no_teardown = NULL;                                      \
+                                                                        \
+		if (self && fixtureName_teardown_parent)                            \
+			munmap(self, sizeof(*self));                                      \
+                                                                        \
+		if (WIFEXITED(status)) {                                            \
+			if (WEXITSTATUS(status))                                          \
+				_metadata->exit_code = WEXITSTATUS(status);                     \
+		}                                                                   \
+    else if (WIFSIGNALED(status)) {                                     \
+			/* Forward signal to __wait_for_test(). */                        \
+			kill(getpid(), WTERMSIG(status));                                 \
+		}                                                                   \
+	}                                                                     \
+                                                                        \
+	static void wrapper_fixtureName_testName_teardown(                    \
+		bool in_parent,                                                     \
+    struct __test_metadata *_metadata,                                  \
+		void *self,                                                         \
+    const void *variant                                                 \
+  ){                                                                    \
+		if (                                                                \
+      fixtureName_teardown_parent == in_parent &&                       \
+      !__atomic_test_and_set(_metadata->no_teardown, __ATOMIC_RELAXED)  \
+    )                                                                   \
+			fixtureName_teardown(_metadata, self, variant);                   \
+	}                                                                     \
+                                                                        \
+	static struct __test_metadata*                                        \
+  _fixtureName_testName_object __maybe_unused;                          \
+                                                                        \
+	static void                                                           \
+  __attribute__((constructor(KSELFTEST_PRIO_TEST)))                     \
+  _register_fixtureName_testName(void)                                  \
+	{                                                                     \
+		struct __test_metadata* object = mmap(                              \
+      NULL, sizeof(*object),                                            \
+			PROT_READ  | PROT_WRITE,                                          \
+      MAP_SHARED | MAP_ANONYMOUS,                                       \
+      -1, 0                                                             \
+    );                                                                  \
+                                                                        \
+		object->name    = "testName";                                       \
+		object->fn      = &wrapper_fixtureName_testName;                    \
+		object->fixture = &_fixtureName_fixture_object;                     \
+		object->teardown_fn = &wrapper_fixtureName_testName_teardown;       \
+		object->termsig = signal;                                           \
+		object->timeout = tmout;                                            \
+		_fixtureName_testName_object = object;                              \
+		__register_test(object);                                            \
+	}                                                                     \
+                                                                        \
+	static void fixtureName_testName(                                     \
+		struct __test_metadata                                              \
+      __attribute__((unused)) *_metadata,                               \
+                                                                        \
+		FIXTURE_DATA(fixture_name)                                          \
+      __attribute__((unused)) *self,                                    \
+                                                                        \
+		const struct _fixture_variant_fixtureName                           \
+      __attribute__((unused))* variant                                  \
+  )
+```
+
+> *It looks substantially better, right? Anyways. It's time to understand what it is doing.*
+
+`fixtureName_testName` is the function that implements the actual sub-test body. We start with a forward definition of it so that we can create the wrapper function. At this point, we understand this.
+
+`wrapper_fixtureName_testName()` is the wrapper function that eventually calls `fixtureName_testName()`.
+  - We start by allocating an instance of the test-implemented "fixture data" for this fixture. Specifically, we are creating one structure on stack and one pointer variable that is NULL-initialized. Why we do so is explained later.
+  - Next we create two variables: `child` and `status`. `child` is used to hold the process-ID and `status` is used to manage the exit status.
+  - Next we allocate `_metadata->no_teardown` on a shared heap. We can't use stack
 
 ---
 
