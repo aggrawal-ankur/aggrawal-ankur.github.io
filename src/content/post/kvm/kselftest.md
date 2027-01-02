@@ -3,7 +3,7 @@ title: "Understanding The KSelftest Framework In The Linux Kernel"
 publishDate: "2026-12-28"
 # updatedDate: "2026-M-D"
 description: "An in-depth account of the Kernel selftests framework."
-tags: [ linux ]
+tags: [ linux my-first-contribution ]
 draft: true
 ---
 
@@ -78,7 +78,7 @@ tools/testing/selftests/
 └──── ....
 ```
 
-The primary implementation is restricted in `kselftest.h` and `kselftest_harness.h`, while the rest of the files are utilities on top of them.
+The core implementation is present in `kselftest.h` and `kselftest_harness.h`, while the rest of the files are utilities on top of them.
 
 Below is a brief description of the relevant files.
 
@@ -537,7 +537,7 @@ The following macros implement a fixture-based sub-test.
 | ----- | ------- | ----------- |
 | `FIXTURE` | Creates a fixture. | A curly-braces block for the programmer-specific declarations in the fixture data structure. |
 | `FIXTURE_VARIANT` | Creates a fixture variant structure. | A curly-braces block as the layout of this structure. |
-| `FIXTURE_DATA` | Creates a fixture data structure. | It is the last instruction in `FIXTURE` and the curly-braces block is the layout of this structure. |
+| `FIXTURE_DATA` | Creates a fixture data structure. | NA |
 | `FIXTURE_SETUP` | Defines the header for the function that setups up a fixture. | A curly-braces block as the function body. |
 | `FIXTURE_TEARDOWN`</br>`FIXTURE_TEARDOWN_PARENT` | Defines the header for the function that cleans up a fixture, i.e. the function a pointer to which is stored in `_metadata->teardown_fn`. | A curly-braces block as the function body. *More on this below.* |
 | `FIXTURE_VARIANT_ADD` | Creates a new config set for a particular fixture variant. | A curly-braces block as the config. |
@@ -688,12 +688,56 @@ variant_name = "variantName"
 		_fixtureName_variantName_variant =
 ```
 
-Let's tackle the simple ones first.
-  1. `FIXTURE_SETUP` and `FIXTURE_TEARDOWN` are just function headers with three parameters, whose body is provided by the programmer.
-  2. `fixtureName_teardown_parent` in `FIXTURE_TEARDOWN` indicates whether this function should run in the child process 1 (`true`) or 2 (`false`).
-     - Since it goes on static storage, it is already 0, i.e. NULL, so remains unset in `FIXTURE_TEARDOWN`, while `FIXTURE_TEARDOWN_PARENT` sets it.
-     - Remember `no_teardown`? It is compared against `fixtureName_teardown_parent`, before `teardown_fn()` is invoked. We will discuss it soon.
-  3. `FIXTURE_DATA` and `FIXTURE_VARIANT` are just struct names whose layout is provided by the programmer.
+### FIXTURE_SETUP and FIXTURE_TEARDOWN
+
+They are just function header declarer. The body is provided by the programmer.
+
+`FIXTURE_SETUP` is like a `pre_test()`, while `FIXTURE_TEARDOWN` is the cleanup function.
+
+```c
+// Standalone Sub-Tests
+__test_metadata->teardown_fn = NULL;
+
+// Fixture-Based Sub-Tests
+__test_metadata->teardown_fn = &wrapper_fixtureName_testName_teardown;
+```
+
+`fixtureName_teardown_parent` in `FIXTURE_TEARDOWN` indicates whether this function should run in the child process 1 (`true`) or 2 (`false`).
+  - Since it goes on static storage, it is already 0, i.e. NULL, so remains unset in `FIXTURE_TEARDOWN`, while `FIXTURE_TEARDOWN_PARENT` sets it.
+  - Remember `no_teardown`? It is compared against `fixtureName_teardown_parent`, before `teardown_fn()` is invoked. We will discuss it soon.
+
+### FIXTURE_DATA and FIXTURE_VARIANT
+
+They are just struct name declarer. The layout is provided by the programmer.
+
+`FIXTURE_DATA` doesn't expect a curly-brace body. The layout is provided to `FIXTURE()` instead, which calls this macro as the last thing, without a semi-colon, which is kinda weird.
+
+`FIXTURE_VARIANT` does expects a body, and it is provided to itself, unlike `FIXTURE_DATA`, and `FIXTURE` simply consists a forward declaration of it. The question is, why the same can't be done for `FIXTURE_DATA`? For example, what harm is in doing this?
+
+```c {collapsed} {no-read-time}
+#define FIXTURE(fixture_name)       \
+  FIXTURE_DATA(fixture_name);       \
+  FIXTURE_VARIANT(fixture_name);    \
+
+  /* __fixture_metadata object creation */
+  /* _register_ fn definition */
+
+FIXTURE_DATA(fixture_name){
+  property_1;
+  property_n;
+};
+
+FIXTURE_VARIANT(fixture_name){
+  property_1;
+  property_n;
+};
+```
+
+Also, if you notice, `FIXTURE_DATA` and `FIXTURE_VARIANT` are designed such that they can be created once per fixture only. How?
+  - Because they only take `fixture_name` as an argument.
+  - If multiple fixture data or variant layouts were allowed, the macros would accept a second `name` argument.
+
+Why not multiple? No idea.
 
 ### FIXTURE()
 
@@ -703,42 +747,76 @@ Next we define a `__fixture_metadata` object for this fixture.
 
 Then we define a wrapper function that calls `__register_fixture` that puts this fixture in the linked list of fixtures before the `main()` runs.
 
-Last we define a fixture data structure whose layout is expected from the caller. This is the default one and more can be created using `FIXTURE_DATA(name){....}` if required.
+Last, we define a fixture data structure whose layout is expected from the caller.
 
 ### FIXTURE_VARIANT_ADD()
 
-The first line is an `extern` declaration of a type that `FIXTURE` has defined the name of, but no layout.
+The first line declares a variable of type `FIXTURE_VARIANT(fixture_name)`. The question is why `extern`.
+  1. `FIXTURE_VARIANT_ADD` would always come after `FIXTURE` and `FIXTURE_VARIANT` in any sane setup. So by the time it is called, the definition already exists.
+  2. The last line in `FIXTURE_VARIANT_ADD` is supposed to receive the body of this declaration, i.e., the configuration set. How will you pass it if the layout doesn't exist?
 
-Next we define a `__fixture_variant_metadata` object for this fixture variant.
+Try compiling this:
+```c
+/* main.c */
+int x;
+x = 5;
+```
 
-A wrapper function that calls `__register_fixture_variant()` is defined that runs before the `main()` to put this fixture variant in the linked list of fixture variants for this fixture.
+```bash
+$ gcc main.c -o main
+main.c:2:1: warning: data definition has no type or storage class
+   2 | x = 5;
+     | ^
+main.c:2:1: error: type defaults to ‘int’ in declaration of ‘x’ [-Wimplicit-int]
+```
 
-The last instruction looks familiar, right? Just add `extern` to it, and it would be the same as the first line. This is what the first line is referring to. We are creating a config of a particular variant type whose definition is provided by the sub-test implementor.
+Modern GCC does not allow defining a global variable without a type or storage class. That's why the forward declaration uses an `extern` to refer to the actual definition below.
+
+If we build with `c89`, it will treat it as a warning only, and the build will succeed. We can pass `-w` as well to suppress this warning!
+```bash
+$ gcc -std=c89 -Wno-implicit-int main.c -o main
+main.c:2:1: warning: data definition has no type or storage class
+    2 | x = 5;
+      | ^
+
+$ gcc -std=c89 -Wno-implicit-int -w main.c -o main
+```
+
+Anyways, it creates a `__fixture_variant_metadata` object and a function to register this variant before `main()`, followed by the actual definition of the variant.
 
 ---
 
-We can notice that `struct _fixture_variant_fixtureName` remains as a forward declaration. No layout is ever provided to it. How does the build even works, as `FIXTURE_SETUP` and `FIXTURE_TEARDOWN` need it?
-  - The forward declaration in `FIXTURE` exist solely for setup. It's layout is provided by `FIXTURE_VARIANT` itself, and it must be called manually by the sub-test implementor.
-  - Since the setup/teardown functions are written by the sub-test implementor itself, it will never use something that doesn't exist.
-  - If a fixture variant is created, the layout would be provided, and `FIXTURE_VARIANT_ADD`, the macro that actually uses this variant layout to define a configuration, will be called after that.
-  - As far as the setup/teardown functions are concerned, we can simply pass `NULL` and we will be good.
+Fixture variants are completely optional, but `FIXTURE` always creates the forward declaration. So how does it even build?
+
+Try compiling this:
+```c
+/* main.c */
+#include <stdio.h>
+
+struct xyzABC;
+
+int main(void){
+  printf("A very important msg: %s\n", "the build succeeded!");
+}
+```
+
+```bash
+$ gcc main.c -o main
+$ ./main
+A very important msg: the build succeeded!
+```
+
+As long as this forward declaration is not used, there is no problem. The programmer will never do it, unless they don't want their test to build.
+
+As far as the setup/teardown functions are concerned, we can simply pass `NULL` and we will be good.
 
 ---
 
-So, we did some sorcery, but it is still not understood. That's because we have to tie everything into a thread, and to do that, we have to observe properly.
-  - The body provided by the `FIXTURE` invocation is the layout of `struct _test_data_fixtureName`, which consists of fields that are used by every sub-test created with that fixture. They are different from `__fixture_metadata` as they are about the fixture itself, while these fields are defined by sub-test writer.
-  - `FIXTURE_SETUP` provides the body of the setup function. The sub-test writer is allowed to setup the fixture (environment) in whichever way it suits them. Same is with `FIXTURE_TEARDOWN`.
+That's the entire lifecycle of a fixture.
 
----
+Now ask yourself, "what is daunting here"? Our situation made them daunting as we are seeing this for the first time. That's it.
 
-Now ask yourself, "what exactly is complicated here"?
-  - We have standard boilerplate that every sub-test writes.
-  - We standardized the names in the boilerplate.
-  - Then we put the boilerplate in macros.
-  - We use these macros to make the boilerplate appear out of thin air.
-  - Our entire focus goes on writing the actual sub-test, how the testing would start, what must be observable, how it should end, and how do we clean up the resources.
-
-It is complicated because we are seeing it for the first time. That's it.
+What is coming next is even more daunting than all of this combined. But, we know the drill. Preprocess it, and it will all make sense.
 
 ---
 
@@ -758,7 +836,7 @@ This is done using the `__TEST_F_IMPL` macro. We have three frontends to it.
   __TEST_F_IMPL(fixture_name, test_name, signal, TEST_TIMEOUT_DEFAULT)
 ```
 
-*"Warning": `__TEST_F_IMPL()` is a crazy macro until we preprocess it. So, if it makes you anxious, don't worry at all. This is the last one.*
+This is `__TEST_F_IMPL`, just like `__TEST_IMPL`.
 
 ```c {collapsed} {no-read-time}
 #define __TEST_F_IMPL(fixture_name, test_name, signal, tmout) \
@@ -847,7 +925,7 @@ This is done using the `__TEST_F_IMPL` macro. We have three frontends to it.
 			__attribute__((unused)) *variant)
 ```
 
-Let's preprocess it.
+Before it overpowers us, let's preprocess it.
 
 ```c
 // Assumptions
@@ -969,7 +1047,9 @@ test_name    = "testName"
 		object->name    = "testName";                                       \
 		object->fn      = &wrapper_fixtureName_testName;                    \
 		object->fixture = &_fixtureName_fixture_object;                     \
+                                                                        \
 		object->teardown_fn = &wrapper_fixtureName_testName_teardown;       \
+                                                                        \
 		object->termsig = signal;                                           \
 		object->timeout = tmout;                                            \
 		_fixtureName_testName_object = object;                              \
