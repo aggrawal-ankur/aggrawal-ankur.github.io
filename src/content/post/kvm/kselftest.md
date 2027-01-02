@@ -2,14 +2,14 @@
 title: "Understanding The KSelftest Framework In The Linux Kernel"
 publishDate: "2026-12-28"
 # updatedDate: "2026-M-D"
-description: "An in-depth account of the kvm-selftests framework."
+description: "An in-depth account of the Kernel selftests framework."
 tags: [ linux ]
 draft: true
 ---
 
 # Notes For The Reader <!-- {collapsed} {no-read-time} -->
 
-1. Everything discussed here is based on `v7.X` release.
+1. Everything discussed here is based on the `v7.4-rc7` release.
 2. The data structures and other code snippets are formatted to my liking, which includes an indent of 2 whitespaces, the asterisk is attached to the data type (instead of the variable name), and lengthy function headers/calls are broken into multiple lines for readability.
 
 # Premise
@@ -51,7 +51,7 @@ As I have already gone through some selftests, I know that the use of this "infr
 
 Let's dive into the Kselftest Framework.
 
-# The Kselftest Framework
+# Introduction
 
 It is primarily implemented in `tools/testing/selftests/.`, but there are two more directories.
 ```bash
@@ -111,7 +111,7 @@ However, we will use the first set of definitions here.
 
 Let's dive into `kselftest.h`. I recommend you to open the header file and read it yourself. When you come across something unfamiliar, come back and read this text.
 
-## kselftest.h
+# KTAP Implementation (kselftest.h)
 
 When a test binary is ran, the result of all the sub-tests is categorized into one of the 6 categories.
 
@@ -165,11 +165,11 @@ Therefore, `kselftest.h` reports the results of a test binary execution in the K
 
 Now scroll back to the top. The comment recommends to use `kselftest_harness.h` instead. Why? Let's dive into `kselftest_harness.h` and find it out!
 
-## kselftest_harness.h
+# The Test Infrastructure (kselftest_harness.h)
 
 As we have seen, `kselftest.h` is only about reporting the results of a test. It doesn't define what a test is, as this is what `kselftest_harness.h` is about. It implements the actual testing framework.
 
-Looking at the `#includes`, we can notice `kselftest.h`, which is obvious. But there is `poll.h` and `sys/wait.h`, which looks unusual. As we will explore, we will get to know their purpose.
+Looking at the `#includes`, we can notice `kselftest.h`, which is obvious. But there is `poll.h` and `sys/wait.h`, which is a little bit unusual. As we will explore, we will get to know their purpose.
 
 Before we step into `kselftest_harness.h`, I have two notes for you.
   1. It is macro heavy and uses stringification (`#`) and token pasting (`##`) operators extensively. Staring at them for too long is not found to be helpful in my observation. So take rest when you start to feel hazy.
@@ -180,13 +180,13 @@ Before we step into `kselftest_harness.h`, I have two notes for you.
 
      > *It sounds scary, but it isn't.*
 
-### The Design of a Test
+## The Design of a Test
 
 We need a way to write sub-tests such that we primarily write the code specific to that sub-test, while the boilerplate appears magically. Also, the declarations in the boilerplate code must be available to the sub-test-specific code as well.
 
 The only way to achieve this sorcery in C is by using macros. Let's understand why.
 
----
+### Why Functions (and Inlining) is not Enough!
 
 Every programming class teaches functions as named blocks of code that can be reused by calling them with their name. A function is good to condense code which is used often.
 
@@ -197,6 +197,8 @@ But what if we need a way to create named blocks of code such that calling them 
 Function inlining also pastes the code at the call site, however, it is only a hint to the compiler. The compiler may refuse it. Even if the compiler did inlined the function, it is still unfavorable.
   1. Inlining a function requires gluing it with the code at the call site. The code may undergo changes to fit in the call site, so it is non-deterministic.
   2. Declarations inside a function are local to it, and inlining preserves that. We can't access the definitions inside the function at the call site after it is inlined (pasted) there.
+
+### Why Macros is the Way!
 
 Macro expansion is 100% copy-pasting. It is always deterministic and declarations inside the macro are accessible to the code that comes after it at the call site. Take this example.
 ```c
@@ -218,20 +220,16 @@ $ ./main
 a in SOME_MACRO() is 5
 ```
 
----
+## Methods of Creating a Sub-test
 
-That's what a test is about. That's what we need to do. That's why `kselftest_harness.h` is macros heavy.
-
-### Methods of Sub-test Creation
-
-The Kselftest framework provides two ways to create a sub-test. Depending upon the scope and complexity of "what we are intending to test", we choose one of them. In either case, KTAP remains the reporting format. These methods are:
+The Kselftest framework provides two ways to create a sub-test. Depending upon the scope and complexity of "what we are intending to test", we choose one of them. In either case, KTAP remains the reporting format. They are:
 
   1. Standalone sub-tests.
   2. Fixture-based sub-tests.
 
-As we will explore them, we will notice that they involve boilerplate which is applicable only to a particular class of sub-tests. Other sub-tests might be simple enough to not have any relevance with them.
+As we will explore them, we will notice that they involve boilerplate which is applicable only to a particular class of sub-tests. Other sub-tests might be simple enough to not require them.
 
-Therefore, there is a third category of sub-test creation, where we don't use either of these methods. The sub-test code is primarily about "testing something", and only a tiny subset of it is macros. They are exactly what we have thought a test would look like, before starting this.
+Therefore, there is a third category of sub-test creation, where we don't use either of these methods. In this category, the entire sub-test code is written by the programmer, including any boilerplate. They are exactly what we have thought a test would look like, before starting this.
 > *While they don't use `kselftest_harness.h`, they still use KTAP as the reporting format.*
 
 ---
@@ -243,56 +241,66 @@ So, we have three ways to create a sub-test.
      2. Fixture-based sub-tests.
 
 We are already aware of plain sub-tests, so we will explore sub-tests created using `kselftest_harness.h`.
-> *Don't worry about fixtures. They are explored properly later.*
 
----
-
-A test has one or more sub-tests. The metadata of these sub-tests is managed using certain data structures and this information is used to run them and determine their result. Let's discuss them one-by-one.
-
-### Running A Sub-Test
+## Running A Sub-Test
 
 Running plain sub-tests is simply about executing the test binary that calls the sub-test functions one-by-one. While the same sequence is applicable to `kselftest_harness.h` based sub-tests as well, it has one extra step.
 
-Every sub-test created using `kselftest_harness.h` is executed within a child process spawned by the test binary. The question is why!
+Sub-tests created using `kselftest_harness.h` are executed within a child process spawned by the test binary. More specifically, the test binary is forked once in case of standalone sub-tests, while twice for fixture-based sub-tests.
 
-A test could be about virtually anything. The meaning of "expected behavior" depends on what we are testing. For example, the execution of a certain thing in the default environment should work normally, but in a certain different environment, a segfault must be observed.
-
-But a segfault normally terminates the process. If the sub-test was executed in the same process, a segfault would bring everything to zero. On the other hand, running it in a separate process would keep the crashes contained, and the parent process (the test binary) can easily determine the exit reason.
-
-Running sub-tests in a separate process has several other benefits as well. For example, a sub-test is about how a feature performs under different memory constraints. We can not cap how much memory a function can have, but creating a separate process to run that function only and putting the constraints on the process instead can do it.
-
-These are just two examples, and we can have multiple such examples, but I hope the point is clear.
+Let's understand why!
 
 ---
 
-You may notice that it is basically using "process-level isolation" used cleverly to achieve our objectives. But it is beneficial to plain sub-tests as well. Why they don't have it?
+A test could be about virtually anything. Therefore, the meaning of "expected behavior" depends on "what we are testing". Take the following scenario.
 
-As we will explore, we will see that plain sub-tests plus process-level isolation is what standalone tests in `kselftest_harness.h` are. Then why do we have plain sub-tests at all?
+The execution of a certain thing in the default environment should work normally, but in a certain different environment, it must segfault. So, in that environment, "segfault" is the expected behavior.
+
+A segfault normally terminates the process. If the sub-test was executed in the same process, the segfault would bring everything to zero. However, running the sub-test in a separate process would keep the crash away from the parent process, i.e., the test binary, and the parent process can easily determine the exit reason.
+
+What if a sub-test should never segfault, but somehow it did? Again, running it in a separate process would keep the crash contained to it.
+
+A sub-test might be sophisticated enough to require testing across different configurations. Take memory constraints, for example.
+  - We want to test how the thing behaves in ample memory versus constrained memory.
+  - We can not cap how much memory a function can have, but creating a separate process to run that function only and putting the constraints on the process instead, can do it.
+
+Therefore, it is clear that running sub-tests in a separate process has several advantages that could be beneficial to us.
+
+---
+
+We can notice that it is basically "process-level isolation" used cleverly to achieve our objectives. But it is beneficial to plain sub-tests as well! Absolutely.
+
+As we will explore, we will realize that plain sub-tests plus process-level isolation is what standalone tests in `kselftest_harness.h` basically are. Then why do we have plain sub-tests at all? What's the point of their existence?
 
 I can not give an authoritative answer, obviously. But we can understand the three offerings as three levels.
-  1. The first level is very simple and deliberately trades complex setup costs. This is suitable for simple tests.
+  1. The first level is very simple and deliberately trades complex setup costs. This is suitable for simple testing.
   2. The second level adds a little bit to the setup to allow more sophisticated tests to be implemented and ran with little effort.
   3. The third level adds more sophistication on top of the second level, allowing more complex tests to be implemented and ran with little effort.
 
 With each level, the setup complexity increases, so as the features. Choosing which level is suitable for "what we are intending to test" remains our decision.
 
-### Fixture-Based Setup
+## Fixture-Based Setup
 
-A ***fixture*** is an environment that a sub-test is created with, if the implementor opts for a fixture-based sub-test. First we define the environment (fixture), then we create one or more sub-tests using that fixture.
+A ***fixture*** is an environment that a sub-test is created with, if the programmer opts for a fixture-based sub-test. First we define the environment (fixture), then we create one or more sub-tests using it.
 
-Optionally, we can define different configuration sets, called ***variants*** for a fixture. Each sub-test created with this fixture is ran once for each configuration set.
+Optionally, we can define one or more sets of parameters, called ***fixture variants***. Each variant can be used to create one or more configuration sets. Each sub-test is ran once for each configuration set.
+
+Fixture-based setup is the most complicated sub-test setup here. It provides a huge boilerplate to the sub-tests. Understanding where the boilerplate ends and where the actual sub-tests specific logic and data structures start is the biggest challenge here.
+
+Moreover, standalone sub-tests use the same infrastructure as fixture-based sub-tests. This further complicates understanding it, as the two things constantly collide.
+> *Don't worry about this problem.*
 
 ---
 
-Let's see how these thoughts are implemented.
+Let's see how this stuff is implemented.
 
-### The Test Metadata Structure
+## The Test Metadata Structure
 
 `struct __test_metadata` maintains the metadata about a sub-test.
 
 ```c
 struct __test_metadata {
-  const char *name;
+  const char* name;
 
   void (*fn)(
     struct __test_metadata*,
@@ -305,8 +313,8 @@ struct __test_metadata {
   void (*teardown_fn)(
     bool in_parent,
     struct __test_metadata* _metadata,
-    void *self,
-    const void *variant
+    void* self,
+    const void* variant
   );
 
   int termsig;
@@ -315,8 +323,8 @@ struct __test_metadata {
   int trigger;
   int timeout;
 
-  bool aborted;
-  bool *no_teardown;
+  bool  aborted;
+  bool* no_teardown;
 
   void* self;
   const void* variant;
@@ -332,47 +340,25 @@ Below is a description of each field.
 | -----  | ----------- |
 | `name` | The name of the sub-test. Used in logs and KTAP reporting. |
 | `fn`   | Wrapper function that invokes the actual entrypoint function for the sub-test. |
-| `pid`  | PID of the forked child process running the sub-test. |
-| `fixture` | Pointer to the fixture the sub-test is created with. |
-| `variant` | Pointer to the active fixture variant. |
-| `termsig`   | Expected termination signal. `-1` for normal exit (`0`). |
+| `pid`  | PID of the child process running the sub-test. |
+| `fixture` | Pointer to the metadata structure of fixture the sub-test is created with. |
+| `variant` | Pointer to the active configuration set (instance of a fixture variant struct). |
+| `termsig`   | Expected termination signal. `-1` for normal exit (0). |
 | `exit_code` | Result status (`KSFT_PASS`, `KSFT_FAIL`, etc.). |
-| `timeout`   | How much time the test should be given for execution (default is 30s). |
+| `timeout`   | How much time the sub-test should be given for execution (default is 30s). |
 | `results`   | A shared buffer for the child process to communicate the result back to the parent process (test binary). |
-| `teardown_fn` | |
-| `no_teardown` | |
-| `prev`, `next` | A doubly-linked list to access other the previous/next sub-tests in this test. |
+| `teardown_fn` | The cleanup function that should run after the sub-test. *Applicable to fixture-based sub-tests only.* |
+| `no_teardown` | It determines whether the cleanup function should be executed at all, even if everything is right. *Applicable to fixture-based sub-tests only.* |
+| | `true` means the `teardown_fn` must not be executed; `false` implies we can execute it. *More on this later.* |
+| `prev`, `next` | A doubly-linked list of all the sub-tests defined in this test binary. |
 | `trigger` | *More on this later.* |
 | `aborted` | *More on this later.* |
 | `self`    | *More on this later.* |
 
-> *If you are wondering how non-fixture based sub-tests fit here, I recommend you to sit with it for now.*
 
-### The Fixture Variant Structure
+## The Fixture Metadata Structure
 
-It is represented by `struct __fixture_variant_metadata`.
-```c
-struct __fixture_variant_metadata {
-  const char* name;
-  const void* data;
-
-  struct __test_xfail *xfails;
-  struct __fixture_variant_metadata *prev, *next;
-};
-```
-
-Below is a description of each field.
-
-| Field  | Description |
-| -----  | ----------- |
-| `name` | Name of the variant. |
-| `data` | The input parameters. |
-| `prev`, `next` | The previous/next variants associated with the fixture. |
-| `xfails` | *More on this later.* |
-
-### The Fixture Metadata Structure
-
-It is represented by `struct __fixture_metadata`.
+The information associated with a fixture is stored in `struct __fixture_metadata`.
 ```c
 struct __fixture_metadata {
   const char* name;
@@ -391,43 +377,68 @@ Below is a description of each field.
 | Field   | Description |
 | -----   | ----------- |
 | `name`  | Name of the fixture. |
-| `tests` | All the sub-tests created with this fixture. |
-| `variant` | The head of the linked list of variants associated with this fixture. |
-| `prev`, `next` | The previous/next fixtures defined in this test binary. |
+| `tests` | Head of the linked list of all the sub-tests created with this fixture. |
+| `variant` | The head of the linked list of all variants associated with this fixture. |
+| `prev`, `next` | A doubly linked list of all the fixtures defined in this test binary. |
 
-We can notice that it is simultaneously creating a global instance of it, called `_fixture_global`. This instance is what non-fixture based sub-tests point to.
+All sub-tests in a test are part of a fixture. The sub-tests not implemented with the fixture machinery are part of the default fixture, called `_fixture_global`.
 
-Why the `next` pointer is left `NULL`? So that when the list is traversed, the loop can naturally stop if no fixture is defined in the test binary.
+The `next` pointer is left `NULL` so that when the list is traversed, the loop can naturally stop if no fixture is defined.
 
-### The Linked Lists
+`_fixture_global` is the first step in "*how standalone sub-tests fit in this fixture machinery*".
 
-Every fixture defined by this test is a part of a linked list. This linked list is maintained by the `next/prev` pointers in `struct __fixture_metadata`.
+## The Fixture Variant Structure
 
-All sub-tests in a test are a part of a fixture. The sub-tests not implemented with the fixture machinery are part of the default fixture, called `_fixture_global`.
+The metadata associated with a fixture variant is stored in `struct __fixture_variant_metadata`.
+```c
+struct __fixture_variant_metadata {
+  const char* name;
+  const void* data;
 
-`__fixture_list` points to the head of the linked list of fixtures defined in this test binary. The head is initialized to `_fixture_global`.
+  struct __test_xfail* xfails;
+  struct __fixture_variant_metadata *prev, *next;
+};
+```
+
+Below is a description of each field.
+
+| Field  | Description |
+| -----  | ----------- |
+| `name` | Name of the variant. |
+| `data` | The input parameters. |
+| `prev`, `next` | A doubly linked list of all the variants defined in the test. |
+| `xfails` | *More on this later.* |
+
+## The Linked Lists
+
+Every fixture defined in a test is a part of a linked list. This linked list is maintained by the `next/prev` pointers in `struct __fixture_metadata`.
+
+`__fixture_list` points to the head of the linked list of fixtures defined in this test binary. It is initialized to `_fixture_global`.
 
 ```c
 static struct __fixture_metadata*  __fixture_list = &_fixture_global;
 ```
 
-When a test binary is ran, this linked list of fixtures is traversed starting from `_fixture_global`. In a fixture, the `tests` pointer points to the head of the linked list of all the tests created with it. One-by-one a test is obtained and executed.
-> *It was only meant to explain the importance of these linked lists. We'll explore them in detail later.*
+When a test binary is ran, this linked list is traversed to obtain a fixture.
+  - Each fixture has the `tests` pointer pointing to the head of the linked list of all the sub-tests created with it, and the `variant` pointer pointing to all the variants defined in this fixture.
+  - One-by-one a sub-test and a configuration set is obtained and ran.
+
+> *We'll go through the process in detail later.*
 
 ---
 
-Please look at this [GitHub Gist](https://gist.github.com/aggrawal-ankur/78b8857f68cc723a57dfc572059db2db) to understand the stringification (`#`) and token-pasting (`##`) operators, if you don't already.
+Before we explore sub-test creation, I recommend you to read this [GitHub Gist](https://gist.github.com/aggrawal-ankur/78b8857f68cc723a57dfc572059db2db) to understand the stringification (`#`) and token-pasting (`##`) operators, if you don't already.
 
 Let's explore what a standalone (no fixture) sub-test looks like.
 
-### Creating a Standalone Sub-test
+## Creating a Standalone Sub-test
 
 We can use either `TEST()` or `TEST_SIGNAL()` macros to create a standalone sub-test. Both of them call `__TEST_IMPL()` under the hood.
 
-As every sub-test is executed in a child process, the sub-test writer is allowed to decide the termination signal they expect the sub-test to normally exit with. But it is optional.
+As every sub-test is executed in a child process, the programmer can choose the termination signal they expect the sub-test to exit with. But it is optional.
 
 `TEST()` is used when the sub-test is supposed to exit normally, i.e. 0. Otherwise, we use `TEST_SIGNAL()` to pass the expected termination signal.
-> *Internally, -1 is passed as the termination signal in `TEST()`, which means normal exit.*
+> *Internally, -1 is passed as the termination signal in `TEST()`, which means normal exit (0).*
 
 ```c
 #define TEST(test_name)                   __TEST_IMPL(test_name, -1)
@@ -458,68 +469,78 @@ Have a look at the definition of `__TEST_IMPL`.
 		struct __test_metadata __attribute__((unused)) *_metadata)
 ```
 
-Honestly, it looks terrifying. However, if we do the preprocessing by hand, it would look like this:
+Honestly, it looks terrifying. But, after preprocessing, it would look like this:
 ```c
-static void my_test(struct __test_metadata*  _metadata);
-
-static void wrapper_my_test(
-  struct __test_metadata*  _metadata,
-  struct __fixture_variant_metadata __attribute__((unused))*  variant
-){
-  my_test(_metadata);
-}
-
-static struct __test_metadata _my_test_object = {
-  .name    = "my_test",
-  .fn      = &wrapper_my_test,
-  .fixture = &_fixture_global,
-  .termsig = _signal,
-  .timeout = TEST_TIMEOUT_DEFAULT,
-};
-
-static void
-__attribute__((constructor(KSELFTEST_PRIO_TEST)))
-_register_my_test(void)
-{
-  __register_test(&_my_test_object);
-}
-
-static void my_test(
-  struct __test_metadata __attribute__((unused)) *_metadata
-)
+#define __TEST_IMPL(test_name, _signal)                                    \
+                                                                           \
+  static void my_test(struct __test_metadata*  _metadata);                 \
+                                                                           \
+  static void wrapper_my_test(                                             \
+    struct __test_metadata*  _metadata,                                    \
+    struct __fixture_variant_metadata __attribute__((unused))*  variant    \
+  ){                                                                       \
+    my_test(_metadata);                                                    \
+  }                                                                        \
+                                                                           \
+static struct __test_metadata _my_test_object = {                          \
+  .name    = "my_test",                                                    \
+  .fn      = &wrapper_my_test,                                             \
+  .fixture = &_fixture_global,                                             \
+  .termsig = _signal,                                                      \
+  .timeout = TEST_TIMEOUT_DEFAULT,                                         \
+};                                                                         \
+                                                                           \
+static void                                                                \
+__attribute__((constructor(KSELFTEST_PRIO_TEST)))                          \
+_register_my_test(void)                                                    \
+{                                                                          \
+  __register_test(&_my_test_object);                                       \
+}                                                                          \
+                                                                           \
+static void my_test(                                                       \
+  struct __test_metadata __attribute__((unused)) *_metadata                \
+)                                                                          \
 ```
 
 This is substantially clean and inviting enough to look at. Let's read it.
 
-  - First is a forward declaration of a function whose name is passed as an input to the macro.
-  - Second, we define a wrapper function that calls the test function declared above. It expects two arguments, which are sub-test and fixture metadata.
-  - Third, we define a `__test_metadata` object for this sub-test. Because it is a standalone sub-test, the fixture is `_fixture_global`.
-  - Fourth, we define another wrapper function. It is very crucial.
-    - `constructor` is a compiler builtin that is used to put a function in the `.init_array` of the ELF metadata.
-    - If you don't understand ELF, it's OK. In simple words, the `.init_array` section holds pointers to functions that must be called before the control is transferred to `main()`.
-    - Executing this wrapper calls `__register_test()` that puts the `__test_metadata` object for this sub-test in the sub-tests linked list of the `_fixture_global` fixture, using the `LIST_APPEND` macro.
-    - Because every sub-test is registered before `main()` is executed, `main()` can focus completely on running the sub-tests.
-  - Last, we define the same function header that was declared on the first line. But notice, there is no semi-colon or function body, as the body is provided by the sub-test implementor.
-    - This body would contain all the test contents, including the helpers implemented by `kselftest_harness.h`, like `ASSERT_EQ`.
-    - These macros rely on `__test_metadata` and `__fixture_metadata`, which is why the wrapper function exist. It's a way we provide these macros the access to these structures.
+---
+
+We start with a forward declaration of a function whose name is passed as an input to the macro. This is the actual function for the sub-test.
+
+Next we define a wrapper function that calls the test function declared above. It expects two arguments, which are the sub-test and fixture variant metadata.
+> *While it doesn't do much here, it is absolutely merciless in fixture-based sub-tests.*
+
+Then we define a `__test_metadata` object for this sub-test on static storage. Because it is a standalone sub-test, the fixture is `_fixture_global`.
+
+Next we define another wrapper function. This one is crucial.
+  - `constructor` is a compiler builtin that is used to put a function in the `.init_array` of the ELF metadata.
+  - If you don't understand ELF, it's OK. In simple words, the `.init_array` section holds pointers to functions that must be called before the control is transferred to `main()`.
+  - Executing this wrapper calls `__register_test()` that puts the `__test_metadata` object for this sub-test in the sub-tests linked list of the `_fixture_global` fixture, using the `LIST_APPEND` macro.
+  - Because every sub-test is registered before `main()` is executed, `main()` can focus completely on running the sub-tests.
+
+Last, we define the same function header as on the first line. But there is no semi-colon, as the body is provided by the programmer while creating the sub-test.
+  - This body would contain all the sub-test instructions, which may include the helpers implemented by `kselftest_harness.h`, like `ASSERT_EQ`.
+  - These macros rely on `__test_metadata` and `__fixture_metadata`, which is why the wrapper function exist. It's a way we provide these macros the access to these structures.
 
 ---
 
-That's the boilerplate that a standalone test requires, that is automated using the `__TEST_IMPL` macro. It's simple, and clever, right? Make sure you understand it as it is the exact same pattern used by fixtures.
+That's the boilerplate that a standalone test might require, that is automated using the `__TEST_IMPL` macro. It's simple, and clever, right? Make sure you understand it as it is the exact same pattern used by fixtures.
 
 Before we look at a fixture-based test, we have to understand the macros that implement the lifecycle of a fixture.
 
-### Fixture Lifecycle
+## Fixture Lifecycle
+
+The following macros implement a fixture-based sub-test.
 
 | Macro | Purpose | Expectation |
 | ----- | ------- | ----------- |
-| `FIXTURE` | Creates a fixture. | A curly-braces block for the implementor-specific declarations in the fixture. |
+| `FIXTURE` | Creates a fixture. | A curly-braces block for the programmer-specific declarations in the fixture data structure. |
 | `FIXTURE_VARIANT` | Creates a fixture variant structure. | A curly-braces block as the layout of this structure. |
-| `FIXTURE_DATA` | Creates a fixture data structure. | A curly-braces block as the layout of this structure. |
+| `FIXTURE_DATA` | Creates a fixture data structure. | It is the last instruction in `FIXTURE` and the curly-braces block is the layout of this structure. |
 | `FIXTURE_SETUP` | Defines the header for the function that setups up a fixture. | A curly-braces block as the function body. |
-| `FIXTURE_TEARDOWN` | Defines the header for the function that cleans up a fixture. | A curly-braces block as the function body. |
+| `FIXTURE_TEARDOWN`</br>`FIXTURE_TEARDOWN_PARENT` | Defines the header for the function that cleans up a fixture, i.e. the function a pointer to which is stored in `_metadata->teardown_fn`. | A curly-braces block as the function body. *More on this below.* |
 | `FIXTURE_VARIANT_ADD` | Creates a new config set for a particular fixture variant. | A curly-braces block as the config. |
-| `FIXTURE_TEARDOWN_PARENT` |
 
 > *Not sure about these definitions.*
 
@@ -623,24 +644,24 @@ variant_name = "variantName"
       __attribute__((unused))*  variant)
 
 
-#define FIXTURE_TEARDOWN(fixture_name)           \
-  static const bool fixtureName_teardown_parent; \
+#define FIXTURE_TEARDOWN(fixture_name)                            \
+  static const bool fixtureName_teardown_parent;                  \
   __FIXTURE_TEARDOWN(fixture_name)
 
-#define FIXTURE_TEARDOWN_PARENT(fixture_name)           \
-  static const bool fixtureName_teardown_parent = true; \
+#define FIXTURE_TEARDOWN_PARENT(fixture_name)                     \
+  static const bool fixtureName_teardown_parent = true;           \
   __FIXTURE_TEARDOWN(fixture_name)
 
 
-#define __FIXTURE_TEARDOWN(fixture_name)                       \
-	static void fixtureName_teardown(                            \
-		struct __test_metadata                      /* ARG1 */     \
-      __attribute__((unused))*  _metadata,                     \
-                                                               \
-		struct _test_data_fixtureName               /* ARG2 */     \
-      __attribute__((unused))*  self,                          \
-                                                               \
-		const struct _fixture_variant_fixtureName   /* ARG3 */     \
+#define __FIXTURE_TEARDOWN(fixture_name)                          \
+	static void fixtureName_teardown(                               \
+		struct __test_metadata                      /* ARG1 */        \
+      __attribute__((unused))*  _metadata,                        \
+                                                                  \
+		struct _test_data_fixtureName               /* ARG2 */        \
+      __attribute__((unused))*  self,                             \
+                                                                  \
+		const struct _fixture_variant_fixtureName   /* ARG3 */        \
 			__attribute__((unused))*  variant
   )
 
@@ -668,26 +689,31 @@ variant_name = "variantName"
 ```
 
 Let's tackle the simple ones first.
-  1. `FIXTURE_SETUP` and `FIXTURE_TEARDOWN` are just function headers with three parameters, that too the same. The body is provided by the sub-test implementor.
-  2. `fixtureName_teardown_parent` in `FIXTURE_TEARDOWN` indicates whether this function should run in the parent process (test binary) or the child process (sub-test). Because it goes on static storage, it is already 0, i.e. NULL, so remains unset in `FIXTURE_TEARDOWN`, while `FIXTURE_TEARDOWN_PARENT` sets it.
-  3. `FIXTURE_DATA` and `FIXTURE_VARIANT` are just struct names whose layout is provided by the sub-test implementor.
+  1. `FIXTURE_SETUP` and `FIXTURE_TEARDOWN` are just function headers with three parameters, whose body is provided by the programmer.
+  2. `fixtureName_teardown_parent` in `FIXTURE_TEARDOWN` indicates whether this function should run in the child process 1 (`true`) or 2 (`false`).
+     - Since it goes on static storage, it is already 0, i.e. NULL, so remains unset in `FIXTURE_TEARDOWN`, while `FIXTURE_TEARDOWN_PARENT` sets it.
+     - Remember `no_teardown`? It is compared against `fixtureName_teardown_parent`, before `teardown_fn()` is invoked. We will discuss it soon.
+  3. `FIXTURE_DATA` and `FIXTURE_VARIANT` are just struct names whose layout is provided by the programmer.
 
----
+### FIXTURE()
 
-Let's see what it means to create a fixture.
-  - The first line looks like a forward declaration to a structure whose layout is not known yet.
-  - Next we define a `__fixture_metadata` object for this fixture.
-  - Next we define a wrapper function that calls `__register_fixture` that puts this fixture in the linked list of fixtures before the `main()`.
-  - Last we define a struct type whose layout is expected from the caller.
+The first line is a forward declaration to a fixture variant structure.
 
----
+Next we define a `__fixture_metadata` object for this fixture.
 
-Let's see what it means to add a fixture variant.
-> *If you have understood the expansions so far, I don't think you'd face any difficulty, but don't worry even if you feel strange.*
-  - The first line is an extern declaration of a type that `FIXTURE` has defined the name of, but no layout.
-  - Next we define a `__fixture_variant_metadata` object for this fixture variant.
-  - A wrapper function that calls `__register_fixture_variant()` is defined that runs before the `main()` to put this fixture variant in the linked list of fixture variants for this fixture.
-  - The last instruction looks familiar, right? Just add `extern` to it, and it would be the same as the first line. This is what the first line is referring to. We are creating a config of a particular variant type whose definition is provided by the sub-test implementor.
+Then we define a wrapper function that calls `__register_fixture` that puts this fixture in the linked list of fixtures before the `main()` runs.
+
+Last we define a fixture data structure whose layout is expected from the caller. This is the default one and more can be created using `FIXTURE_DATA(name){....}` if required.
+
+### FIXTURE_VARIANT_ADD()
+
+The first line is an `extern` declaration of a type that `FIXTURE` has defined the name of, but no layout.
+
+Next we define a `__fixture_variant_metadata` object for this fixture variant.
+
+A wrapper function that calls `__register_fixture_variant()` is defined that runs before the `main()` to put this fixture variant in the linked list of fixture variants for this fixture.
+
+The last instruction looks familiar, right? Just add `extern` to it, and it would be the same as the first line. This is what the first line is referring to. We are creating a config of a particular variant type whose definition is provided by the sub-test implementor.
 
 ---
 
@@ -718,7 +744,7 @@ It is complicated because we are seeing it for the first time. That's it.
 
 It's time to see how a fixture-based sub-test is created.
 
-### Creating a Fixture-based Sub-test
+## Creating a Fixture-based Sub-test
 
 This is done using the `__TEST_F_IMPL` macro. We have three frontends to it.
 ```c
@@ -963,89 +989,3 @@ test_name    = "testName"
 ```
 
 > *It looks substantially better, right? Anyways. It's time to understand what it is doing.*
-
-`fixtureName_testName` is the function that implements the actual sub-test body. We start with a forward definition of it so that we can create the wrapper function. At this point, we understand this.
-
-`wrapper_fixtureName_testName()` is the wrapper function that eventually calls `fixtureName_testName()`.
-  - We start by allocating an instance of the test-implemented "fixture data" for this fixture. Specifically, we are creating one structure on stack and one pointer variable that is NULL-initialized. Why we do so is explained later.
-  - Next we create two variables: `child` and `status`. `child` is used to hold the process-ID and `status` is used to manage the exit status.
-  - Next we allocate `_metadata->no_teardown` on a shared heap. We can't use stack
-
----
-
-By default, logging is enabled, but we can disable it by setting `TH_LOG_ENABLED` to 0.
-
-`TH_LOG` is a variadic macro, used to write logs to `TH_LOG_STREAM`, i.e. `stderr`. If you understand variadics, good for you. If you don't understand them, don't worry, the sorcery is not related with them. It is basically:
-```c
-#define TH_LOG(fmt, ...)    {      \
-  if (TH_LOG_ENABLED)              \
-    __TH_LOG(fmt, ##__VA_ARGS__);  \
-}
-```
-
-> *If you want to know why the header file uses the weird version, read this [GitHub Gist](https://gist.github.com/aggrawal-ankur/6a46bc0096bcdee7a4abad6c4c0576db).*
-
-`TH_LOG` calls `__TH_LOG`, which does the actual job. `__FILE__` and `__LINE__` are resolved by the C preprocessor to the filename and the exact line where the macro was invoked, respectively.
-
----
-
-# KVM Kselftests Setup
-
-| File | Description |
-| ---- | ----------- |
-| `lib/` | It defines common operations and test utilities; further divided into arch-specific code and general code. |
-| `include/` | Directory for header files; further divided into arch-specific directories and general headers. |
-| `arm64`, `loongarch`, `riscv`, `s390` and `x86` | Arch directories containing arch-specific tests. |
-| `./*.c` | General tests applicable to all the architectures. |
-| `libvfio/` | Not relevant yet. |
-| `config`, `Makefile` and `Makefile.kvm` | Related to building tests. |
-
-# Running These tests
-
-> just raw thoughts, nothing to worry about in this section.
-
-Before running them, we have to build them. The command below instructs `make` to cd into the following directory and build all the selftests.
-```bash
-make -C tools/testing/selftests/kvm -j$(nproc)
-```
-
-It is possible that the command fails. While I was building them, the command failed due to an issue related to header files. I resolved it with:
-```bash
-make headers
-```
-
-Now run the command previous to this again. It should succeed.
-> *If it continues to spit errors, troubleshoot them.*
-
----
-
-Now that we have the tests built, it is the time to execute them. We can execute them individually, or all at once. For example:
-```bash
-$ ./tools/testing/selftests/kvm/kvm_create_max_vcpus
-
-Random seed: 0x772938c2
-KVM_CAP_MAX_VCPU_ID: 16384
-KVM_CAP_MAX_VCPUS: 4096
-Testing creating 4096 vCPUs, with IDs 0...4095.
-Testing creating 4096 vCPUs, with IDs 12288...16383.
-```
-
-We can also use the `run_test` command in `make` to run all the tests relevant to our machine.
-```bash
-$ sudo make -C tools/testing/selftests/kvm run_tests
-```
-
-However, it is not the right way to do it. These tests are designed for the kernel in the repository, not the one running on our system right now. Therefore, some tests might fail, even when there is nothing wrong with the test.
-> VET IT.
-
-For example, x/y tests fail on my system when ran with `run_tests`, as I am currently using kernel `v6.12.57`, while the kernel in the repo is `v7.`.
-```bash
-# Running kernel's version
-uname -a
-
-# Kernel in the repo (run in the root of the repo)
-make kernelversion
-```
-
-There are a number of ways to run these tests, or the kernel, in general, to test our changes. I have discussed them properly [here](). *
-> building the kernel.
